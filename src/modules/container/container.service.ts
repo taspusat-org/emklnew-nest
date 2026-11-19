@@ -1,15 +1,21 @@
 import {
   BadRequestException,
+  BadRequestException,
   ConflictException,
   HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  NotFoundException,
 } from '@nestjs/common';
 import { Column, Workbook } from 'exceljs';
 import { Knex } from 'knex';
+import { Column, Workbook } from 'exceljs';
+import { Knex } from 'knex';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
+import { LogtrailService } from 'src/common/logtrail/logtrail.service';
+import { ExportSheetDefinition } from 'src/common/report/export-job.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { ExportSheetDefinition } from 'src/common/report/export-job.service';
 import {
@@ -69,12 +75,62 @@ interface GridWindow {
   fetchedPages: number[];
   pagedData: Record<number, ContainerRow[]>;
 }
+import { CreateContainerDto } from './dto/create-container.dto';
+import { UpdateContainerDto } from './dto/update-container.dto';
+
+type Filters = Record<string, string | number | null | undefined>;
+type QueryParams = Pick<FindAllParams, 'search' | 'filters' | 'sort'>;
+
+/** Konteks grid yang ikut terkirim di body create/update ({...values, ...filters}). */
+interface GridContext {
+  search?: string;
+  filters?: Filters;
+  sortBy?: string;
+  sortDirection?: string;
+  limit?: number;
+}
+
+export interface ContainerRow {
+  id: string;
+  nama: string | null;
+  keterangan: string | null;
+  statusaktif: string | null;
+  statusaktif_text: string | null;
+  statusaktif_memo: string | null;
+  modifiedby: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface ContainerExportRow {
+  nama: string | null;
+  keterangan: string | null;
+  statusaktif_text: string | null;
+}
+
+export interface ContainerListResult {
+  data: ContainerRow[];
+  type: 'json' | 'local';
+  total: number;
+  pagination: {
+    currentPage: number;
+    totalPages: number;
+    totalItems: number;
+    itemsPerPage: number;
+  };
+}
+
+interface GridWindow {
+  itemIndex: number;
+  pageNumber: number;
+  fetchedPages: number[];
+  pagedData: Record<number, ContainerRow[]>;
+}
 
 @Injectable()
 export class ContainerService {
   private readonly logger = new Logger(ContainerService.name);
   private readonly tableName = 'container';
-  private readonly viewName = 'vcontainer';
 
   /** Key filter yang diterima dari grid. Key lain diabaikan (bukan 500). */
   private readonly FILTER_COLUMNS: readonly string[] = [
@@ -125,23 +181,42 @@ export class ContainerService {
   ) {}
 
   /**
-   * Sumber data grid: view `vcontainer` (container + teks/memo status aktif,
-   * dibuat migration `20261130000001_create_vcontainer.ts`), dialiaskan `u`
-   * supaya filter, sort, dan row_number memakai nama kolom yang sama dengan key
-   * grid.
+   * Sumber data grid: container + teks/memo status aktif, dibungkus subquery
+   * `u` supaya filter, sort, dan row_number memakai nama kolom yang sama
+   * dengan key grid. Join langsung (bukan view) agar tidak butuh objek DB
+   * tambahan.
    */
-  private source(): string {
-    return `${this.viewName} as u`;
+  private source(db: Knex): Knex.QueryBuilder {
+    return db
+      .select(
+        'c.id',
+        'c.nama',
+        'c.keterangan',
+        'c.statusaktif',
+        'c.modifiedby',
+        'c.created_at',
+        'c.updated_at',
+        'p.text as statusaktif_text',
+        'p.memo as statusaktif_memo',
+      )
+      .from(`${this.tableName} as c`)
+      .leftJoin('parameter as p', 'c.statusaktif', 'p.id')
+      .as('u');
   }
 
   private applyFilters(
+    qb: Knex.QueryBuilder,
+    filters: Filters = {},
     qb: Knex.QueryBuilder,
     filters: Filters = {},
     search?: string,
   ): void {
     const keys = Object.keys(filters ?? {}).filter((k) =>
       this.FILTER_COLUMNS.includes(k),
+    const keys = Object.keys(filters ?? {}).filter((k) =>
+      this.FILTER_COLUMNS.includes(k),
     );
+    const term = String(search ?? '').trim();
     const term = String(search ?? '').trim();
 
     if (term && keys.length > 0) {
@@ -153,8 +228,22 @@ export class ContainerService {
             group.orWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
               key,
               `%${term}%`,
+    if (term && keys.length > 0) {
+      // Callback grup memakai `group`, bukan `qb`: statement yang ditambahkan
+      // ke qb dari dalam callback tidak ikut ter-compile.
+      qb.where((group) => {
+        keys.forEach((key) => {
+          if (this.DATE_COLUMNS.includes(key)) {
+            group.orWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
+              key,
+              `%${term}%`,
             ]);
           } else {
+            group.orWhere(
+              `u.${this.STATUS_TEXT[key] ?? key}`,
+              'ilike',
+              `%${term}%`,
+            );
             group.orWhere(
               `u.${this.STATUS_TEXT[key] ?? key}`,
               'ilike',
@@ -172,10 +261,19 @@ export class ContainerService {
         qb.andWhere(`u.${key}`, String(raw)); // FilterOptions mengirim id parameter
       } else if (this.DATE_COLUMNS.includes(key)) {
         qb.andWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
+    keys.forEach((key) => {
+      const raw = filters?.[key];
+      if (raw === null || raw === undefined || raw === '') return;
+      if (this.STATUS_TEXT[key]) {
+        qb.andWhere(`u.${key}`, String(raw)); // FilterOptions mengirim id parameter
+      } else if (this.DATE_COLUMNS.includes(key)) {
+        qb.andWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
+          `%${raw}%`,
           `%${raw}%`,
         ]);
       } else {
+        qb.andWhere(`u.${key}`, 'ilike', `%${raw}%`);
         qb.andWhere(`u.${key}`, 'ilike', `%${raw}%`);
       }
     });
@@ -205,11 +303,41 @@ export class ContainerService {
     id: string,
   ): Record<string, unknown> {
     const now = this.utilsService.getTime();
+  private resolveOrder(
+    sortBy?: string,
+    sortDirection?: string,
+  ): { col: string; dir: 'asc' | 'desc' } {
+    const dir = String(sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const mapped = this.STATUS_TEXT[sortBy ?? ''] ?? sortBy ?? 'nama';
+    return { col: this.SORTABLE.has(mapped) ? mapped : 'nama', dir };
+  }
+
+  /** id sebagai pengurut kedua: OFFSET di PG tidak stabil bila kolom sort tidak unik. */
+  private applyOrder(
+    qb: Knex.QueryBuilder,
+    sortBy?: string,
+    sortDirection?: string,
+  ): void {
+    const { col, dir } = this.resolveOrder(sortBy, sortDirection);
+    qb.orderBy(`u.${col}`, dir).orderBy('u.id', dir);
+  }
+
+  private buildInsertData(
+    dto: CreateContainerDto,
+    id: string,
+  ): Record<string, unknown> {
+    const now = this.utilsService.getTime();
     return {
       id,
       nama: String(dto.nama).trim().toUpperCase(),
       keterangan: String(dto.keterangan).trim().toUpperCase(),
+      id,
+      nama: String(dto.nama).trim().toUpperCase(),
+      keterangan: String(dto.keterangan).trim().toUpperCase(),
       statusaktif: dto.statusaktif,
+      modifiedby: dto.modifiedby ?? '',
+      created_at: now,
+      updated_at: now,
       modifiedby: dto.modifiedby ?? '',
       created_at: now,
       updated_at: now,
@@ -309,7 +437,7 @@ export class ContainerService {
     const { col, dir } = this.resolveOrder(ctx.sortBy, ctx.sortDirection);
 
     const totalRow = await db
-      .from(this.source())
+      .from(this.source(db))
       .count('u.id as total')
       .modify((qb) => this.applyFilters(qb, filters, search))
       .first();
@@ -317,7 +445,7 @@ export class ContainerService {
 
     // `dir` berasal dari whitelist ('asc' | 'desc'), aman diinterpolasi.
     const ranked = db
-      .from(this.source())
+      .from(this.source(db))
       .select(
         'u.id',
         db.raw(
@@ -382,7 +510,7 @@ export class ContainerService {
       const id = await uuidV7(trx);
       await trx(this.tableName).insert(this.buildInsertData(dto, id));
       const newItem: ContainerRow = await trx
-        .from(this.source())
+        .from(this.source(trx))
         .where('u.id', id)
         .first();
       const grid = await this.buildGridWindow(id, dto, trx);
@@ -393,12 +521,16 @@ export class ContainerService {
           postingdari: 'ADD CONTAINER',
           idtrans: id,
           nobuktitrans: id,
+          idtrans: id,
+          nobuktitrans: id,
           aksi: 'ADD',
           datajson: JSON.stringify(newItem),
+          modifiedby: dto.modifiedby,
           modifiedby: dto.modifiedby,
         },
         trx,
       );
+      return { newItem, ...grid };
       return { newItem, ...grid };
     } catch (error) {
       throw this.toHttpError(error, 'GAGAL MENYIMPAN DATA CONTAINER.');
@@ -408,15 +540,23 @@ export class ContainerService {
   async findAll(params: FindAllParams, db: Knex): Promise<ContainerListResult> {
     const { search, filters, pagination, sort, isLookUp, useCustomOffset } =
       params;
+      throw this.toHttpError(error, 'GAGAL MENYIMPAN DATA CONTAINER.');
+    }
+  }
+
+  async findAll(params: FindAllParams, db: Knex): Promise<ContainerListResult> {
+    const { search, filters, pagination, sort, isLookUp, useCustomOffset } =
+      params;
     try {
       const page = Number(pagination?.page) || 1;
-      const requestedLimit = Number(pagination?.limit) || 0; // 0 = tanpa limit
+      const limit = Number(pagination?.limit) || 0; // 0 = tanpa limit
 
       const countRow = await db
-        .from(this.source())
+        .from(this.source(db))
         .count('u.id as total')
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
+      const total = Number(countRow?.total ?? 0);
       const total = Number(countRow?.total ?? 0);
 
       // LookUp pindah ke mode endpoint bila data terlalu besar untuk Redux.
@@ -434,14 +574,8 @@ export class ContainerService {
         };
       }
 
-      // LookUp mode local (total <= 500): hasilnya disimpan di Redux dan LookUp
-      // tidak memanggil endpoint lagi, jadi semua baris harus terkirim.
-      // FindAllSchema mengisi limit 10 saat frontend tidak mengirim limit,
-      // karena itu limit diabaikan di sini (pola lama: daftarbank.service.ts).
-      const limit = isLookUp ? 0 : requestedLimit;
-
       const query = db
-        .from(this.source())
+        .from(this.source(db))
         .select([
           'u.id',
           'u.nama',
@@ -465,15 +599,23 @@ export class ContainerService {
           useCustomOffset && pagination?.customOffset !== undefined
             ? pagination.customOffset
             : (page - 1) * limit;
+        const offset =
+          useCustomOffset && pagination?.customOffset !== undefined
+            ? pagination.customOffset
+            : (page - 1) * limit;
         query.offset(offset).limit(limit);
       }
 
       const data: ContainerRow[] = await query;
+      const data: ContainerRow[] = await query;
       return {
         data,
         type: total > 500 ? 'json' : 'local',
+        type: total > 500 ? 'json' : 'local',
         total,
         pagination: {
+          currentPage: page,
+          totalPages: limit > 0 ? Math.ceil(total / limit) : 1,
           currentPage: page,
           totalPages: limit > 0 ? Math.ceil(total / limit) : 1,
           totalItems: total,
@@ -486,9 +628,27 @@ export class ContainerService {
         (error as Error)?.stack,
       );
       throw new InternalServerErrorException('GAGAL MENGAMBIL DATA CONTAINER.');
+      this.logger.error(
+        'Gagal mengambil data container',
+        (error as Error)?.stack,
+      );
+      throw new InternalServerErrorException('GAGAL MENGAMBIL DATA CONTAINER.');
     }
   }
 
+  async update(
+    id: string,
+    dto: UpdateContainerDto & GridContext,
+    trx: Knex.Transaction,
+  ): Promise<GridWindow & { updatedItem: ContainerRow }> {
+    try {
+      const existing: Record<string, unknown> | undefined = await trx(
+        this.tableName,
+      )
+        .where('id', id)
+        .first();
+      if (!existing) {
+        throw new NotFoundException('DATA CONTAINER TIDAK DITEMUKAN.');
   async update(
     id: string,
     dto: UpdateContainerDto & GridContext,
@@ -511,12 +671,21 @@ export class ContainerService {
         await trx(this.tableName)
           .where('id', id)
           .update({ ...changes, updated_at: this.utilsService.getTime() });
+      await this.assertNamaUnik(dto.nama, trx, id);
+
+      const changes = this.buildUpdateData(dto);
+      if (this.utilsService.hasChanges(changes, existing)) {
+        await trx(this.tableName)
+          .where('id', id)
+          .update({ ...changes, updated_at: this.utilsService.getTime() });
       }
 
       const updatedItem: ContainerRow = await trx
-        .from(this.source())
+        .from(this.source(trx))
         .where('u.id', id)
         .first();
+      const grid = await this.buildGridWindow(id, dto, trx);
+
       const grid = await this.buildGridWindow(id, dto, trx);
 
       await this.logTrailService.create(
@@ -528,9 +697,12 @@ export class ContainerService {
           aksi: 'EDIT',
           datajson: JSON.stringify(updatedItem),
           modifiedby: dto.modifiedby,
+          datajson: JSON.stringify(updatedItem),
+          modifiedby: dto.modifiedby,
         },
         trx,
       );
+      return { updatedItem, ...grid };
       return { updatedItem, ...grid };
     } catch (error) {
       throw this.toHttpError(error, 'GAGAL MENGUBAH DATA CONTAINER.');
@@ -546,9 +718,32 @@ export class ContainerService {
     message: string;
     deletedData: Record<string, unknown>;
   }> {
+      throw this.toHttpError(error, 'GAGAL MENGUBAH DATA CONTAINER.');
+    }
+  }
+
+  async delete(
+    id: string,
+    trx: Knex.Transaction,
+    modifiedby: string,
+  ): Promise<{
+    status: number;
+    message: string;
+    deletedData: Record<string, unknown>;
+  }> {
     try {
       const existing: Record<string, unknown> | undefined = await trx(
+      const existing: Record<string, unknown> | undefined = await trx(
         this.tableName,
+      )
+        .where('id', id)
+        .first();
+      if (!existing) {
+        throw new NotFoundException('DATA CONTAINER TIDAK DITEMUKAN.');
+      }
+
+      await this.assertTidakDipakai(id, trx);
+      await trx(this.tableName).where('id', id).delete();
       )
         .where('id', id)
         .first();
@@ -565,12 +760,21 @@ export class ContainerService {
           postingdari: 'DELETE CONTAINER',
           idtrans: id,
           nobuktitrans: id,
+          idtrans: id,
+          nobuktitrans: id,
           aksi: 'DELETE',
+          datajson: JSON.stringify(existing),
+          modifiedby,
           datajson: JSON.stringify(existing),
           modifiedby,
         },
         trx,
       );
+      return {
+        status: 200,
+        message: 'Data deleted successfully',
+        deletedData: existing,
+      };
       return {
         status: 200,
         message: 'Data deleted successfully',
@@ -590,7 +794,7 @@ export class ContainerService {
     db: Knex,
   ): Knex.QueryBuilder {
     return db
-      .from(this.source())
+      .from(this.source(db))
       .select(this.EXPORT_COLUMNS)
       .modify((qb) => this.applyFilters(qb, filters ?? {}, search))
       .modify((qb) => this.applyOrder(qb, sort?.sortBy, sort?.sortDirection));
@@ -602,7 +806,7 @@ export class ContainerService {
     db: Knex,
   ): Promise<number> {
     const result = await db
-      .from(this.source())
+      .from(this.source(db))
       .count('u.id as total')
       .modify((qb) => this.applyFilters(qb, filters ?? {}, search))
       .first();
@@ -667,8 +871,18 @@ export class ContainerService {
       cell.value = title;
       cell.alignment = { horizontal: 'center', vertical: 'middle' };
       cell.font = { name: 'Tahoma', size: i === 0 ? 14 : 10, bold: true };
+    const thin = { style: 'thin' as const };
+    const border = { top: thin, left: thin, bottom: thin, right: thin };
+
+    ['A1:D1', 'A2:D2', 'A3:D3'].forEach((range) => worksheet.mergeCells(range));
+    (this.exportSheet.titleLines ?? []).forEach((title, i) => {
+      const cell = worksheet.getCell(`A${i + 1}`);
+      cell.value = title;
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.font = { name: 'Tahoma', size: i === 0 ? 14 : 10, bold: true };
     });
 
+    this.exportSheet.headers.forEach((header, index) => {
     this.exportSheet.headers.forEach((header, index) => {
       const cell = worksheet.getCell(5, index + 1);
       cell.value = header;
@@ -680,8 +894,12 @@ export class ContainerService {
       cell.font = { bold: true, name: 'Tahoma', size: 10 };
       cell.alignment = { horizontal: 'center', vertical: 'middle' };
       cell.border = border;
+      cell.border = border;
     });
 
+    rows.forEach((row, rowIndex) => {
+      this.exportSheet.mapRow(row, rowIndex + 1).forEach((value, colIndex) => {
+        const cell = worksheet.getCell(rowIndex + 6, colIndex + 1);
     rows.forEach((row, rowIndex) => {
       this.exportSheet.mapRow(row, rowIndex + 1).forEach((value, colIndex) => {
         const cell = worksheet.getCell(rowIndex + 6, colIndex + 1);
@@ -691,6 +909,7 @@ export class ContainerService {
           horizontal: colIndex === 0 ? 'right' : 'left',
           vertical: 'middle',
         };
+        cell.border = border;
         cell.border = border;
       });
     });
@@ -708,6 +927,7 @@ export class ContainerService {
     worksheet.getColumn(1).width = 6;
     worksheet.getColumn(4).width = 20;
 
+    return Buffer.from(await workbook.xlsx.writeBuffer());
     return Buffer.from(await workbook.xlsx.writeBuffer());
   }
 }
