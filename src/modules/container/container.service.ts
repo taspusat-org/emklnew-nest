@@ -423,7 +423,7 @@ export class ContainerService {
       params;
     try {
       const page = Number(pagination?.page) || 1;
-      const limit = Number(pagination?.limit) || 0; // 0 = tanpa limit
+      const requestedLimit = Number(pagination?.limit) || 0; // 0 = tanpa limit
 
       const countRow = await db
         .from(this.source(db))
@@ -446,6 +446,12 @@ export class ContainerService {
           },
         };
       }
+
+      // LookUp mode local (total <= 500): hasilnya disimpan di Redux dan LookUp
+      // tidak memanggil endpoint lagi, jadi semua baris harus terkirim.
+      // FindAllSchema mengisi limit 10 saat frontend tidak mengirim limit,
+      // karena itu limit diabaikan di sini (pola lama: daftarbank.service.ts).
+      const limit = isLookUp ? 0 : requestedLimit;
 
       const query = db
         .from(this.source(db))
