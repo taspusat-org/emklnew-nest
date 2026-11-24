@@ -57,6 +57,7 @@ import { ScheduleHeaderModule } from './modules/schedule-header/schedule-header.
 import { ScheduleDetailModule } from './modules/schedule-detail/schedule-detail.module';
 import { JenisOrderanModule } from './modules/jenisorderan/jenisorderan.module';
 import { DaftarBankModule } from './modules/daftarbank/daftarbank.module';
+import { KodePajakModule } from './modules/kodepajak/kodepajak.module';
 
 import { TujuankapalModule } from './modules/tujuankapal/tujuankapal.module';
 import { LocksModule } from './modules/locks/locks.module';
@@ -202,6 +203,7 @@ import { AsuransiModule } from './modules/asuransi/asuransi.module';
     ScheduleDetailModule,
     JenisOrderanModule,
     DaftarBankModule,
+    KodePajakModule,
     TujuankapalModule,
     LocksModule,
     HargatruckingModule,
