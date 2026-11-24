@@ -5,7 +5,7 @@
   "compilerOptions": {
     "builder": "swc",
     "deleteOutDir": true,
-    "assets": ["mail/templates/**/*"],
+    "assets": ["mail/templates/**/*", "common/report/mrt-converter.js"],
     "watchAssets": true
   }
 }

@@ -1,15 +1,40 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { requestContext } from '../context/request-context';
-import { ReportJobStore } from './report-job.store';
+import { type ReportJob, ReportJobStore } from './report-job.store';
 import { ReportGateway } from './report.gateway';
-import { ReportPdfService } from './report-pdf.service';
+import {
+  ReportPdfService,
+  type TextModeOptions,
+} from './report-pdf.service';
 
 export interface StartReportJobOptions {
   mrtName: string;
   loadData: () => Promise<any[] | Record<string, any[]>>;
   tableName?: string;
   filename?: string;
+  /**
+   * Setelan cetak text-mode, hanya kalau modulnya memang beda dari
+   * TEXT_MODE_DEFAULTS. Template TEXT-nya sendiri TIDAK disebut di sini —
+   * diturunkan dari `mrtName` lewat textMrtNameFor.
+   */
+  textModeOptions?: TextModeOptions;
+}
+
+/**
+ * Nama template text-mode menurut konvensi: akhiran GRAFIS ditukar TEXT, dan
+ * template tanpa akhiran itu cukup ditambahi TEXT sebelum ekstensinya.
+ *
+ *   LaporanKasGantung.mrt       -> LaporanKasGantungTEXT.mrt
+ *   LaporanHutangGRAFIS.mrt     -> LaporanHutangTEXT.mrt
+ *
+ * Inti dari "tinggal pakai": modul tidak mendaftarkan apa pun. Begitu file
+ * TEXT-nya ditaruh di folder `reports`, text mode hidup dengan sendirinya.
+ */
+export function textMrtNameFor(graphicMrt: string): string {
+  const base = graphicMrt.replace(/\.mrt$/i, '');
+  if (/TEXT$/i.test(base)) return `${base}.mrt`;
+  return `${base.replace(/GRAFIS$/i, '')}TEXT.mrt`;
 }
 
 @Injectable()
@@ -163,12 +188,54 @@ export class ReportJobService {
         clearInterval(pdfTicker);
       }
 
+      // Text mode: kalau template <nama>TEXT.mrt ada, render juga jadi PDF
+      // pratinjau + byte ESC/P. Kegagalannya TIDAK membatalkan laporan —
+      // PDF grafisnya tetap tampil, cuma tab Text Mode yang tidak muncul.
+      const textMrt = textMrtNameFor(options.mrtName);
+      let artifacts: ReportJob['artifacts'];
+      let paper: { widthMm: number; heightMm: number } | null = null;
+
+      if (this.reportPdf.templateExists(textMrt)) {
+        try {
+          const hasil = await this.reportPdf.generateTextMode(
+            tables,
+            textMrt,
+            options.textModeOptions,
+          );
+          paper = hasil.paper;
+          const dasar = filename.replace(/\.pdf$/i, '');
+          artifacts = {
+            'text-pdf': {
+              buffer: hasil.pdf,
+              filename: `${dasar}-text.pdf`,
+              mime: 'application/pdf',
+            },
+            text: {
+              buffer: hasil.text,
+              filename: `${dasar}.txt`,
+              mime: 'text/plain',
+            },
+          };
+          this.logger.log(
+            `[run] text mode siap → jobId=${jobId}, template=${textMrt}, ` +
+              `pdf=${hasil.pdf.length} bytes, txt=${hasil.text.length} bytes`,
+          );
+        } catch (err: any) {
+          this.logger.error(
+            `[run] text mode GAGAL → jobId=${jobId}, template=${textMrt}, error=${err.message}`,
+            err.stack,
+          );
+          artifacts = undefined;
+        }
+      }
+
       this.jobStore.set(jobId, {
         status: 'done',
         kind: 'pdf',
         buffer: pdfBuffer,
         filename,
         createdAt: new Date(),
+        artifacts,
       });
 
       this.logger.log(
@@ -182,6 +249,17 @@ export class ReportJobService {
         percent: 100,
         status: 'done',
         downloadUrl: `/report/download/${jobId}`,
+        // Dua field ini hanya ada kalau modulnya punya template TEXT. Modul
+        // lain tidak terpengaruh: payload-nya sama persis seperti sebelumnya.
+        ...(artifacts
+          ? {
+              textPdfUrl: `/report/download/${jobId}/text-pdf`,
+              textUrl: `/report/download/${jobId}/text`,
+              // Dipakai Print Agent: dot-matrix memaksanya jadi panjang
+              // halaman, laser/inkjet menggambar di kertas seukuran ini.
+              ...(paper ? { paperWidthMm: paper.widthMm, paperHeightMm: paper.heightMm } : {}),
+            }
+          : {}),
       });
     } catch (err: any) {
       this.logger.error(

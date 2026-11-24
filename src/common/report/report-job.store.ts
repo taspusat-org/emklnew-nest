@@ -8,6 +8,23 @@ export const REPORT_JOB_MIME: Record<ReportJobKind, string> = {
   excel: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
 };
 
+/**
+ * Berkas tambahan di job yang sama, diambil lewat
+ * GET /report/download/:jobId/:artifact.
+ *
+ * Dipakai text mode: satu job menghasilkan PDF grafis (artifact bawaan),
+ * PDF layout text-mode untuk pratinjau, dan .txt ESC/P untuk printer jarum.
+ * Satu job supaya ketiganya dijamin berasal dari data yang sama dan user cuma
+ * melihat satu progress bar.
+ */
+export type ReportArtifactName = 'text-pdf' | 'text';
+
+export interface ReportArtifact {
+  buffer: Buffer;
+  filename: string;
+  mime: string;
+}
+
 export interface ReportJob {
   status: 'processing' | 'done' | 'error';
   kind: ReportJobKind;
@@ -16,6 +33,8 @@ export interface ReportJob {
   filename?: string;
   error?: string;
   createdAt: Date;
+  /** Kosong untuk job biasa; terisi hanya kalau modulnya punya template TEXT. */
+  artifacts?: Partial<Record<ReportArtifactName, ReportArtifact>>;
 }
 
 @Injectable()
