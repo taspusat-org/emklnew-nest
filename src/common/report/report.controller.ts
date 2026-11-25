@@ -70,7 +70,9 @@ export class ReportController {
    * `artifact` kosong = PDF utama (perilaku lama, dipakai semua modul).
    * 'text-pdf' / 'text' hanya ada di job yang modulnya punya template TEXT.
    */
-  @Get('download/:jobId/:artifact?')
+  // Dua path eksplisit, bukan ':artifact?' — path-to-regexp v8 (dipakai
+  // @nestjs/swagger di repo ini) menolak penanda opsional itu saat start.
+  @Get(['download/:jobId', 'download/:jobId/:artifact'])
   download(
     @Param('jobId') jobId: string,
     @Param('artifact') artifact: string | undefined,
