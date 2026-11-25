@@ -35,6 +35,17 @@ export interface ReportJob {
   createdAt: Date;
   /** Kosong untuk job biasa; terisi hanya kalau modulnya punya template TEXT. */
   artifacts?: Partial<Record<ReportArtifactName, ReportArtifact>>;
+  /**
+   * Template + data yang dipakai job ini, untuk membuka designer dari viewer.
+   *
+   * HANYA diisi di luar production (lihat ReportJobService): ini data bisnis
+   * mentah yang menganggur di memori, dan designer memang alat developer.
+   * Ikut terhapus bersama job-nya lewat TTL store.
+   */
+  designer?: {
+    mrtName: string;
+    tables: Record<string, any[]>;
+  };
 }
 
 @Injectable()

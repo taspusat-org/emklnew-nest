@@ -62,6 +62,12 @@ keduanya di balik `AuthGuard`. **POST ditolak di production** — menulis file
 template di server lewat HTTP tidak sebanding risikonya; desain template di
 lingkungan dev dan ikutkan `.mrt`-nya pada rilis.
 
+**Endpoint data designer:** `GET /report/job/:jobId/data` (AuthGuard) —
+mengembalikan `{ mrtName, textMrtName, tables }` milik job itu, supaya designer
+memakai data yang PERSIS dirender, bukan hasil fetch ulang. Dataset-nya hanya
+disimpan di job saat `DESIGNER_ENABLED` (non-production), dan ikut terhapus
+bersama TTL job store. Di production endpoint ini menolak dengan 403.
+
 ## Kalau text mode gagal
 
 Kegagalan jalur text **tidak boleh** membatalkan laporan: PDF grafisnya tetap

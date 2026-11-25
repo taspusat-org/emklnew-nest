@@ -31,6 +31,13 @@ export interface StartReportJobOptions {
  * Inti dari "tinggal pakai": modul tidak mendaftarkan apa pun. Begitu file
  * TEXT-nya ditaruh di folder `reports`, text mode hidup dengan sendirinya.
  */
+/**
+ * Designer template hanya tersedia di luar production. Dipakai memutuskan
+ * apakah dataset job ikut disimpan — di production tidak ada yang menyimpan
+ * data bisnis di memori hanya untuk alat developer.
+ */
+export const DESIGNER_ENABLED = process.env.NODE_ENV !== 'production';
+
 export function textMrtNameFor(graphicMrt: string): string {
   const base = graphicMrt.replace(/\.mrt$/i, '');
   if (/TEXT$/i.test(base)) return `${base}.mrt`;
@@ -236,6 +243,12 @@ export class ReportJobService {
         filename,
         createdAt: new Date(),
         artifacts,
+        // Dipakai tombol Designer di viewer: designer memakai template dan
+        // data yang PERSIS dirender job ini, bukan hasil fetch ulang yang
+        // bisa berbeda.
+        designer: DESIGNER_ENABLED
+          ? { mrtName: options.mrtName, tables }
+          : undefined,
       });
 
       this.logger.log(

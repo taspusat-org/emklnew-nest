@@ -6,6 +6,7 @@ import {
   Logger,
   Param,
   Res,
+  UseGuards,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import * as fs from 'fs';
@@ -14,12 +15,56 @@ import {
   type ReportArtifactName,
   ReportJobStore,
 } from './report-job.store';
+import { DESIGNER_ENABLED, textMrtNameFor } from './report-job.service';
+import { AuthGuard } from '../../modules/auth/auth.guard';
+
+/**
+ * Job masih dibutuhkan sesudah PDF utamanya diunduh?
+ *
+ * Tanpa ini job langsung dihapus begitu PDF-nya terkirim, dan tombol Designer
+ * di viewer selalu gagal untuk modul yang BELUM punya template TEXT — padahal
+ * justru itu kasus utama designer dipakai.
+ */
+function masihDipakai(job: { artifacts?: unknown; designer?: unknown }): boolean {
+  return Boolean(job.artifacts || job.designer);
+}
 
 @Controller('report')
 export class ReportController {
   private readonly logger = new Logger(ReportController.name);
 
   constructor(private readonly jobStore: ReportJobStore) {}
+
+  /**
+   * Template + data yang dipakai job ini, untuk membuka designer dari viewer.
+   *
+   * Dibatasi non-production: isinya data bisnis mentah, dan designer memang
+   * alat developer. Di production job-nya pun tidak menyimpannya.
+   */
+  @UseGuards(AuthGuard)
+  @Get('job/:jobId/data')
+  designerData(@Param('jobId') jobId: string) {
+    if (!DESIGNER_ENABLED) {
+      throw new HttpException(
+        'Designer template tidak tersedia di production.',
+        HttpStatus.FORBIDDEN,
+      );
+    }
+
+    const job = this.jobStore.get(jobId);
+    if (!job?.designer) {
+      throw new HttpException(
+        'Data laporan sudah tidak tersedia. Cetak ulang laporannya, lalu buka designer dari viewer.',
+        HttpStatus.NOT_FOUND,
+      );
+    }
+
+    return {
+      mrtName: job.designer.mrtName,
+      textMrtName: textMrtNameFor(job.designer.mrtName),
+      tables: job.designer.tables,
+    };
+  }
 
   /**
    * `artifact` kosong = PDF utama (perilaku lama, dipakai semua modul).
@@ -106,9 +151,10 @@ export class ReportController {
         res.destroy(err);
       });
       // Hapus job + file setelah response selesai — kecuali job ini masih
-      // menyimpan berkas text mode yang belum diambil viewer. Yang itu
-      // dibiarkan kedaluwarsa lewat TTL job store.
-      if (!job.artifacts) {
+      // dibutuhkan sesudahnya: berkas text mode yang belum diambil viewer,
+      // atau data designer (mode dev) yang baru dipakai kalau user menekan
+      // tombol Designer. Keduanya dibiarkan kedaluwarsa lewat TTL job store.
+      if (!masihDipakai(job)) {
         res.on('close', () => this.jobStore.delete(jobId));
       }
       stream.pipe(res);
@@ -123,6 +169,6 @@ export class ReportController {
     this.logger.log(
       `[download] job ${jobId} terkirim (${job.buffer!.length} bytes)`,
     );
-    if (!job.artifacts) this.jobStore.delete(jobId);
+    if (!masihDipakai(job)) this.jobStore.delete(jobId);
   }
 }
