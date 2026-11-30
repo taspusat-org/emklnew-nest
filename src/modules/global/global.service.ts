@@ -21,7 +21,20 @@ export class GlobalService {
     private moduleRef: ModuleRef,
   ) {}
 
+  // parameter.subgrp huruf besar (EMKL); tabel Postgres huruf kecil (emkl).
+  private resolveTableName(tableName: unknown): string {
+    return String(tableName ?? '').trim().toLowerCase();
+  }
+
   async checkData(data: any, trx: any) {
+    // tableName datang dari parameter.subgrp yang HURUF BESAR
+    // ("BOOKINGORDERANMUATAN"), sedangkan seluruh tabel di Postgres bernama
+    // huruf kecil. Knex mengutip nama tabel, dan identifier terkutip di
+    // Postgres bersifat case-sensitive -> 'relation "BOOKINGORDERANMUATAN"
+    // does not exist'. Di SQL Server dulu tidak masalah karena tidak
+    // case-sensitive.
+    data.tableName = String(data.tableName ?? '').toLowerCase();
+
     // Validasi 1: Cek jika transaksi_id adalah array
     if (!Array.isArray(data.transaksi_id) || data.transaksi_id.length === 0) {
       return {
@@ -35,7 +48,7 @@ export class GlobalService {
       // ========================================
       // AMBIL DATA DARI TABLE UTAMA
       // ========================================
-      const mainData = await trx(data.tableName)
+      const mainData = await trx(this.resolveTableName(data.tableName))
         .whereIn('id', data.transaksi_id)
         .forUpdate(); // LOCK ROWS untuk mencegah concurrent modification
       console.log('mainData', mainData);
@@ -132,6 +145,9 @@ export class GlobalService {
     const created_at = this.utilsService.getTime();
     const updated_at = this.utilsService.getTime();
 
+    // Sama seperti di checkData(): nama tabel Postgres huruf kecil.
+    data.tableName = String(data.tableName ?? '').toLowerCase();
+
     // Cek jika transaksi_id adalah array
     if (!Array.isArray(data.transaksi_id) || data.transaksi_id.length === 0) {
       return {
@@ -153,7 +169,7 @@ export class GlobalService {
       // ========================================
       // STEP 1: LOCK DATA DI TABLE UTAMA
       // ========================================
-      const lockedMainData = await trx(data.tableName)
+      const lockedMainData = await trx(this.resolveTableName(data.tableName))
         .whereIn('id', data.transaksi_id)
         .forUpdate(); // LOCK ROWS untuk mencegah concurrent modification
 
@@ -173,7 +189,7 @@ export class GlobalService {
           };
         } else {
           // Update statusaktif (data sudah di-lock)
-          await trx(data.tableName)
+          await trx(this.resolveTableName(data.tableName))
             .update({ statusaktif: data.value, updated_at })
             .whereIn('id', data.transaksi_id);
         }
@@ -248,6 +264,9 @@ export class GlobalService {
     const created_at = this.utilsService.getTime();
     const updated_at = this.utilsService.getTime();
 
+    // Sama seperti di checkData(): nama tabel Postgres huruf kecil.
+    data.tableName = String(data.tableName ?? '').toLowerCase();
+
     // Cek jika transaksi_id adalah array
     if (!Array.isArray(data.transaksi_id) || data.transaksi_id.length === 0) {
       return {
@@ -269,7 +288,7 @@ export class GlobalService {
       // ========================================
       // STEP 1: LOCK DATA DI TABLE UTAMA
       // ========================================
-      const lockedMainData = await trx(data.tableName)
+      const lockedMainData = await trx(this.resolveTableName(data.tableName))
         .whereIn('id', data.transaksi_id)
         .forUpdate(); // LOCK ROWS untuk mencegah concurrent modification
 
@@ -289,7 +308,7 @@ export class GlobalService {
           };
         } else {
           // Update statusaktif (data sudah di-lock)
-          await trx(data.tableName)
+          await trx(this.resolveTableName(data.tableName))
             .update({ statusaktif: data.value, updated_at })
             .whereIn('id', data.transaksi_id);
         }

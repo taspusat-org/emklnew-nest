@@ -1,5 +1,4 @@
 import {
-  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -19,8 +18,24 @@ import {
 import { RedisService } from 'src/common/redis/redis.service';
 import { GlobalService } from '../global/global.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { FindAllParams } from 'src/common/interfaces/all.interface';
+import {
+  FindAllParams,
+  WriteOptions,
+} from 'src/common/interfaces/all.interface';
 import { Knex } from 'knex';
+
+// Lookup (BL, Shipping Instruction) memakai nama kolom *_nama, sedangkan
+// view vschedulekapal menyimpannya sebagai *_text. Peta ini dipakai saat
+// filter/sort supaya `vsk.kapal_nama` tidak melempar 42703.
+const KOLOM_VIEW: Record<string, string> = {
+  kapal_nama: 'kapal_text',
+  pelayaran_nama: 'pelayaran_text',
+  tujuankapal_nama: 'tujuankapal_text',
+  asalkapal_nama: 'asalkapal_text',
+  jenisorderan_nama: 'jenisorder_text',
+};
+
+const kolomView = (key: string): string => KOLOM_VIEW[key] ?? key;
 
 @Injectable()
 export class ScheduleKapalService {
@@ -29,7 +44,6 @@ export class ScheduleKapalService {
   private readonly logger = new Logger(ScheduleKapalService.name);
 
   constructor(
-    @Inject('REDIS_CLIENT')
     private readonly utilService: UtilsService,
     // private readonly locksService:
     private readonly redisService: RedisService,
@@ -42,11 +56,17 @@ export class ScheduleKapalService {
     filters: Record<string, any>,
     search?: string,
   ): void {
+    // 'join' & 'notIn' adalah PARAMETER KONTROL, bukan kolom. Keduanya ikut
+    // masuk ke `filters` karena controller menampung sisa query dengan
+    // `...filters`. Tanpa dikecualikan, query mencoba `vsk."join" ilike ...`
+    // dan gagal 42703 → API balas 500.
     const excludeSearchKeys = [
       'statusaktif',
       'text',
       'memo',
       'icon',
+      'join',
+      'notIn',
     ];
 
     const searchFields = Object.keys(filters || {}).filter(
@@ -67,29 +87,34 @@ export class ScheduleKapalService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(vsk.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [kolomView(field), `%${sanitizedValue}%`],
             );
           } else {
-            query.orWhere(`vsk.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `vsk.${kolomView(field)}`,
+              'ilike',
+              `%${sanitizedValue}%`,
+            );
           }
         });
       });
     }
 
     Object.entries(filters || {}).forEach(([key, rawValue]) => {
+      if (key === 'join' || key === 'notIn') return;
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
       const sanitizedValue = String(rawValue);
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(vsk.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-          key,
+          kolomView(key),
           `%${sanitizedValue}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`vsk.statusaktif_${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`vsk.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`vsk.${kolomView(key)}`, 'ilike', `%${sanitizedValue}%`);
       }
     });
   }
@@ -144,7 +169,12 @@ export class ScheduleKapalService {
     }
   }
 
-  async create(CreateSchedulekapalDto: any, trx: any) {
+  async create(
+    CreateSchedulekapalDto: any,
+    trx: any,
+    options: WriteOptions = {},
+  ) {
+    const { withGridPosition = true } = options;
     try {
       const { sortBy, sortDirection, filters, search, page, limit, info } =
         CreateSchedulekapalDto;
@@ -154,6 +184,24 @@ export class ScheduleKapalService {
       const insertData = this.buildInsertData(CreateSchedulekapalDto, uuid);
       await trx(this.tableName).insert(insertData);
       const newItem = await trx(this.viewName).where('id', uuid).first();
+
+      await this.logTrailService.create(
+        {
+          namatabel: this.tableName,
+          postingdari: 'ADD SCHEDULE KAPAL',
+          idtrans: newItem.id,
+          nobuktitrans: newItem.id,
+          aksi: 'ADD',
+          datajson: JSON.stringify(newItem),
+          modifiedby: newItem.modifiedby,
+        },
+        trx,
+      );
+
+      // Pemanggil bersarang (schedule detail) tidak membawa parameter grid.
+      if (!withGridPosition) {
+        return { newItem };
+      }
 
       const existingData = await trx(`${this.viewName} as vsk`)
         .where('id', newItem.id)
@@ -219,20 +267,6 @@ export class ScheduleKapalService {
       });
 
       const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
-
-      // 6. Side-effects
-      await this.logTrailService.create(
-        {
-          texttabel: this.tableName,
-          postingdari: 'ADD SCHEDULE KAPAL',
-          idtrans: newItem.id,
-          nobuktitrans: newItem.id,
-          aksi: 'ADD',
-          datajson: JSON.stringify(newItem),
-          modifiedby: newItem.modifiedby,
-        },
-        trx,
-      );
 
       await this.redisService.set(
         `${this.tableName}-page-${pageNumber}`,
@@ -305,6 +339,12 @@ export class ScheduleKapalService {
         'vsk.tujuankapal_text',
         'vsk.asalkapal_id',
         'vsk.asalkapal_text',
+        // Alias untuk lookup; grid schedule kapal tetap memakai *_text di atas.
+        'vsk.kapal_text as kapal_nama',
+        'vsk.pelayaran_text as pelayaran_nama',
+        'vsk.tujuankapal_text as tujuankapal_nama',
+        'vsk.asalkapal_text as asalkapal_nama',
+        'vsk.jenisorder_text as jenisorderan_nama',
         trx.raw("to_char(vsk.tglberangkat, 'DD-MM-YYYY') as tglberangkat"),
         trx.raw("to_char(vsk.tgltiba, 'DD-MM-YYYY') as tgltiba"),
         trx.raw(
@@ -331,7 +371,28 @@ export class ScheduleKapalService {
       if (sortBy === 'statusaktif') {
         query.orderBy('vsk.text', sortDirection);
       } else {
-        query.orderBy(`vsk.${sortBy}`, sortDirection);
+        query.orderBy(`vsk.${kolomView(sortBy)}`, sortDirection);
+      }
+
+      if (filters?.notIn) {
+        const notInObj =
+          typeof filters?.notIn === 'string'
+            ? JSON.parse(filters?.notIn)
+            : filters?.notIn;
+
+        if (notInObj && typeof notInObj === 'object') {
+          // Loop semua key di notIn object
+          for (const [key, values] of Object.entries(notInObj)) {
+            if (Array.isArray(values) && values.length > 0) {
+              // Alias WAJIB vsk: query ini membaca view `vschedulekapal as
+              // vsk` dan tidak punya tabel beralias u. Memakai u.${key} bikin
+              // Postgres melempar 42P01 (missing FROM-clause entry for table
+              // "u") -> endpoint 500 -> lookup schedule di FormBlHeader selalu
+              // kosong begitu sudah ada satu BL (notIn tidak pernah kosong).
+              query.whereNotIn(`vsk.${key}`, values);
+            }
+          }
+        }
       }
 
       const offset =

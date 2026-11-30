@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   InternalServerErrorException,
   HttpException,
@@ -571,21 +572,6 @@ export class HutangheaderService {
     }
   }
 
-  /**
-   * Data untuk cetak bukti Hutang (LaporanHutang.mrt).
-   *
-   * Template-nya punya DUA datasource: `data` (header bukti) dan `detail`
-   * (rincian coa/nominal), jadi yang dikembalikan objek bernama — bukan array
-   * seperti laporan daftar. Kolom tambahan di header (judullaporan, usercetak,
-   * tglcetak, terbilang, judul) tidak ada di database; semuanya dipakai band
-   * header template dan dulu dirakit di browser sebelum cetak dipindah ke
-   * backend.
-   *
-   * `db` boleh berupa instance knex tanpa transaksi: ini murni pembacaan dan
-   * job-nya berumur panjang, jadi tidak ada gunanya menahan koneksi. findOne
-   * membaca tabel base + JOIN sendiri (bukan vhutangheader), sehingga tidak
-   * bergantung pada GUC periode yang hanya hidup di dalam transaksi.
-   */
   async loadReportData(
     id: string,
     { username, judullaporan }: { username: string; judullaporan?: string },
@@ -900,16 +886,32 @@ export class HutangheaderService {
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
-      const deletedData = await this.utilsService.lockAndDestroy(
-        id,
+      // hutangdetail milik form ini dan ikut dihapus di bawah; tabel lain yang
+      // mereferensikan hutangheader harus menahan penghapusan.
+      const usedBy = await this.utilsService.findFirstReference(
         this.tableName,
-        'id',
+        id,
         trx,
+        ['hutangdetail'],
       );
+      if (usedBy) {
+        throw new BadRequestException(
+          'HUTANG TIDAK DAPAT DIHAPUS KARENA MASIH DIGUNAKAN PADA DATA LAIN.',
+        );
+      }
+
+      // Detail dulu: FK hutangdetail -> hutangheader menolak header yang
+      // masih punya detail.
       const deletedDataDetail = await this.utilsService.lockAndDestroy(
         id,
         'hutangdetail',
         'hutang_id',
+        trx,
+      );
+      const deletedData = await this.utilsService.lockAndDestroy(
+        id,
+        this.tableName,
+        'id',
         trx,
       );
       await this.statuspendukungService.remove(id, modifiedby, trx);
@@ -926,6 +928,17 @@ export class HutangheaderService {
         },
         trx,
       );
+
+      // Jurnal dibuat saat hutang disimpan dan dikunci lewat nobukti; tanpa ini
+      // jurnalnya jadi yatim.
+      if (deletedData && deletedData !== true) {
+        const jurnal = await trx('jurnalumumheader')
+          .where('nobukti', deletedData.nobukti)
+          .first();
+        if (jurnal) {
+          await this.JurnalumumheaderService.delete(jurnal.id, trx, modifiedby);
+        }
+      }
 
       return { status: 200, message: 'Data deleted successfully', deletedData };
     } catch (error) {
@@ -967,14 +980,6 @@ export class HutangheaderService {
     }
   }
 
-  /**
-   * Query dasar export: filter, search, dan sort yang sama dengan findAll,
-   * TANPA paging dan hanya kolom yang dipakai file Excel.
-   *
-   * Dipisah supaya export bisa di-stream lewat cursor (`.stream()`) — menarik
-   * seluruh baris ke sebuah array lebih dulu adalah yang membuat proses
-   * kehabisan heap saat datanya banyak.
-   */
   buildExportQuery(
     {
       search,
@@ -1012,7 +1017,6 @@ export class HutangheaderService {
     return query;
   }
 
-  /** Jumlah baris yang akan diekspor — dipakai untuk progres export yang nyata. */
   async countExportRows(
     { search, filters }: Pick<FindAllParams, 'search' | 'filters'>,
     db: any,
@@ -1028,7 +1032,6 @@ export class HutangheaderService {
     return Number(result?.total ?? 0);
   }
 
-  /** Definisi sheet export daftar — dipakai jalur background (streaming). */
   readonly exportSheet = {
     sheetName: 'Data Export',
     titleLines: [
