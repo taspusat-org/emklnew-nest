@@ -6,9 +6,18 @@ import { LogtrailModule } from 'src/common/logtrail/logtrail.module';
 import { AuthModule } from '../auth/auth.module';
 import { RelasiModule } from '../relasi/relasi.module';
 import { TradoService } from './trado.service';
+import { ReportModule } from 'src/common/report/report.module';
 
 @Module({
-  imports: [RedisModule, UtilsModule, AuthModule, LogtrailModule, RelasiModule],
+  imports: [
+    RedisModule,
+    UtilsModule,
+    AuthModule,
+    LogtrailModule,
+    RelasiModule,
+    // Menyediakan ReportJobService (cetak background + socket progres).
+    ReportModule,
+  ],
   controllers: [TradoController],
   providers: [TradoService],
   exports: [TradoService],

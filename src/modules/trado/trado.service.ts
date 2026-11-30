@@ -298,6 +298,69 @@ export class TradoService {
     }
   }
 
+  /**
+   * Query baris laporan/export: kolomnya sama dengan findAll supaya
+   * LaporanTrado.mrt menerima bentuk data yang sama.
+   */
+  buildExportQuery(
+    { search, filters, sort }: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    db: any,
+  ) {
+    const safeFilters = filters || {};
+    const sortBy = sort?.sortBy || 'nama';
+    const sortDirection =
+      sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
+
+    const query = this.baseQuery(db)
+      .select([
+        'jo.id as id',
+        'jo.nama',
+        'jo.keterangan',
+        'jo.statusaktif',
+        'jo.modifiedby',
+        db.raw("TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+        db.raw("TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+        'par.memo as memo',
+        'par.text as text',
+        'par.text as statusaktif_text',
+      ])
+      .modify((qb: any) => this.applyFilters(qb, safeFilters, search));
+
+    if (sortBy === 'statusaktif') {
+      query.orderBy('par.text', 'asc');
+    } else {
+      query.orderBy(`jo.${sortBy}`, sortDirection);
+    }
+
+    return query;
+  }
+
+  /**
+   * Data LaporanTrado.mrt: baris yang lolos filter & sort grid, ditambah
+   * kolom cetak yang dibaca bagian header template.
+   */
+  async loadReportData(
+    params: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    { username, judullaporan }: { username: string; judullaporan?: string },
+    db: any,
+  ) {
+    const rows = await this.buildExportQuery(params, db);
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const tglcetak =
+      `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
+      `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    return rows.map((row: any) => ({
+      ...row,
+      judullaporan: judullaporan ?? 'Laporan Trado',
+      usercetak: username,
+      tglcetak,
+      judul: 'PT.TRANSPORINDO AGUNG SEJAHTERA',
+    }));
+  }
+
   async findAll(
     { search, filters, pagination, sort, useCustomOffset }: FindAllParams,
     trx: Knex.Transaction,
