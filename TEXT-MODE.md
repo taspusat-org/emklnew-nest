@@ -58,7 +58,13 @@ artifact tambahan **tidak dihapus setelah diunduh** — satu job melayani tiga
 berkas, sisanya mengandalkan TTL job store.
 
 **Endpoint template (untuk designer):** `GET/POST /report/template/:name`,
-keduanya di balik `AuthGuard`. **POST ditolak di production** — menulis file
+keduanya di balik `AuthGuard`. POST menerima `{ content, draft? }` —
+`draft: true` menyimpan ke `tmp/designer-drafts/` (sudah di-gitignore) dan
+TIDAK menyentuh template yang dipakai mencetak. Itu tujuan autosave Stimulsoft,
+yang menembak sendiri tiap beberapa menit; tanpa pemisahan ini laporan ikut
+berubah walau user cuma membuka designer. Simpanan sungguhan membuang draft-nya,
+dan GET mengembalikan draft yang masih ada supaya designer bisa melanjutkannya.
+**POST ditolak di production** — menulis file
 template di server lewat HTTP tidak sebanding risikonya; desain template di
 lingkungan dev dan ikutkan `.mrt`-nya pada rilis.
 

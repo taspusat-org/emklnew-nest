@@ -202,25 +202,31 @@ export class ReportPdfService {
   }
 
   /**
-   * Render template TEXT sekali, keluarkan DUA berkas:
-   *   pdf  -> pratinjau layout dot-matrix di viewer (bukan untuk dicetak)
-   *   text -> byte ESC/P yang benar-benar dikirim ke printer jarum
+   * Render template TEXT jadi byte ESC/P siap cetak, plus setelan yang dipakai.
    *
-   * Keduanya dari satu render supaya tidak mungkin berbeda isi.
+   * Tidak ada PDF di sini: viewer menampilkan text mode sebagai GRID KARAKTER
+   * yang digambar dari byte ini juga (lihat TextModePreview di frontend), jadi
+   * yang dilihat user memang yang keluar di kertas — bukan render kedua yang
+   * bisa berbeda. Itu juga menghemat satu render Stimulsoft per laporan.
    */
   async generateTextMode(
     data: any[] | Record<string, any[]>,
     mrtName: string,
     options: TextModeOptions = {},
     tableName = 'data',
-  ): Promise<{ pdf: Buffer; text: Buffer; paper: TextPaperSize | null }> {
+  ): Promise<{
+    text: Buffer;
+    paper: TextPaperSize | null;
+    setelan: Required<TextModeOptions>;
+  }> {
     const tables = Array.isArray(data) ? { [tableName]: data } : data;
     const report = await this.renderReport(tables, mrtName, 'generateTextMode');
+    const setelan = { ...TEXT_MODE_DEFAULTS, ...options };
 
     return {
-      pdf: await this.exportPdf(report),
-      text: await this.exportTextMode(report, options),
+      text: await this.exportTextMode(report, setelan),
       paper: this.paperSize(report),
+      setelan,
     };
   }
 

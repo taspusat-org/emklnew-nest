@@ -1,12 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { requestContext } from '../context/request-context';
-import { type ReportJob, ReportJobStore } from './report-job.store';
-import { ReportGateway } from './report.gateway';
 import {
-  ReportPdfService,
-  type TextModeOptions,
-} from './report-pdf.service';
+  buildDoneExtras,
+  type ReportJob,
+  ReportJobStore,
+} from './report-job.store';
+import { ReportGateway } from './report.gateway';
+import { ReportPdfService, type TextModeOptions } from './report-pdf.service';
 
 export interface StartReportJobOptions {
   mrtName: string;
@@ -201,6 +202,7 @@ export class ReportJobService {
       const textMrt = textMrtNameFor(options.mrtName);
       let artifacts: ReportJob['artifacts'];
       let paper: { widthMm: number; heightMm: number } | null = null;
+      let setelanText: { linesPerPage: number; cpi: number } | null = null;
 
       if (this.reportPdf.templateExists(textMrt)) {
         try {
@@ -210,13 +212,12 @@ export class ReportJobService {
             options.textModeOptions,
           );
           paper = hasil.paper;
+          setelanText = {
+            linesPerPage: hasil.setelan.linesPerPage,
+            cpi: hasil.setelan.cpi,
+          };
           const dasar = filename.replace(/\.pdf$/i, '');
           artifacts = {
-            'text-pdf': {
-              buffer: hasil.pdf,
-              filename: `${dasar}-text.pdf`,
-              mime: 'application/pdf',
-            },
             text: {
               buffer: hasil.text,
               filename: `${dasar}.txt`,
@@ -225,7 +226,7 @@ export class ReportJobService {
           };
           this.logger.log(
             `[run] text mode siap → jobId=${jobId}, template=${textMrt}, ` +
-              `pdf=${hasil.pdf.length} bytes, txt=${hasil.text.length} bytes`,
+              `txt=${hasil.text.length} bytes`,
           );
         } catch (err: any) {
           this.logger.error(
@@ -236,20 +237,23 @@ export class ReportJobService {
         }
       }
 
-      this.jobStore.set(jobId, {
+      const job: ReportJob = {
         status: 'done',
         kind: 'pdf',
         buffer: pdfBuffer,
         filename,
         createdAt: new Date(),
         artifacts,
+        textMode:
+          artifacts && setelanText ? { paper, ...setelanText } : undefined,
         // Dipakai tombol Designer di viewer: designer memakai template dan
         // data yang PERSIS dirender job ini, bukan hasil fetch ulang yang
         // bisa berbeda.
         designer: DESIGNER_ENABLED
           ? { mrtName: options.mrtName, tables }
           : undefined,
-      });
+      };
+      this.jobStore.set(jobId, job);
 
       this.logger.log(
         `[run] DONE → jobId=${jobId}, size=${pdfBuffer.length} bytes, totalDuration=${
@@ -262,17 +266,10 @@ export class ReportJobService {
         percent: 100,
         status: 'done',
         downloadUrl: `/report/download/${jobId}`,
-        // Dua field ini hanya ada kalau modulnya punya template TEXT. Modul
-        // lain tidak terpengaruh: payload-nya sama persis seperti sebelumnya.
-        ...(artifacts
-          ? {
-              textPdfUrl: `/report/download/${jobId}/text-pdf`,
-              textUrl: `/report/download/${jobId}/text`,
-              // Dipakai Print Agent: dot-matrix memaksanya jadi panjang
-              // halaman, laser/inkjet menggambar di kertas seukuran ini.
-              ...(paper ? { paperWidthMm: paper.widthMm, paperHeightMm: paper.heightMm } : {}),
-            }
-          : {}),
+        // Field text mode dirakit dari job yang baru disimpan, lewat fungsi
+        // yang sama dengan emit susulan di gateway — supaya client yang telat
+        // join tidak pernah dapat payload yang lebih miskin.
+        ...buildDoneExtras(jobId, job),
       });
     } catch (err: any) {
       this.logger.error(

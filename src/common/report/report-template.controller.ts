@@ -9,7 +9,16 @@ import {
   Post,
   UseGuards,
 } from '@nestjs/common';
-import { copyFileSync, existsSync, readFileSync, writeFileSync } from 'fs';
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'fs';
+import * as path from 'path';
 import { AuthGuard } from '../../modules/auth/auth.guard';
 import {
   MRT_CONVERTER_VERSION,
@@ -34,6 +43,18 @@ export class ReportTemplateController {
   /** Template terbesar di repo ini ~65 KB; 5 MB sudah sangat longgar. */
   private readonly MAX_BYTES = 5 * 1024 * 1024;
 
+  /**
+   * Draft designer. Autosave Stimulsoft mendarat di sini, BUKAN di folder
+   * `reports` — template yang dipakai mencetak hanya berubah kalau user
+   * menyimpan sendiri (Ctrl+S / tombol Save).
+   *
+   * Di bawah `tmp` yang memang sudah di-gitignore, jadi draft tidak pernah
+   * ikut masuk repo.
+   */
+  private draftPath(safeName: string): string {
+    return path.join(process.cwd(), 'tmp', 'designer-drafts', safeName);
+  }
+
   constructor(private readonly reportPdf: ReportPdfService) {}
 
   /**
@@ -53,6 +74,7 @@ export class ReportTemplateController {
         name: safeName,
         exists: false,
         content: null,
+        draft: this.readDraft(safeName),
         textModeDefaults: TEXT_MODE_DEFAULTS,
         converterVersion: MRT_CONVERTER_VERSION,
       };
@@ -62,14 +84,36 @@ export class ReportTemplateController {
       name: safeName,
       exists: true,
       content: readFileSync(templatePath, 'utf-8'),
+      draft: this.readDraft(safeName),
       textModeDefaults: TEXT_MODE_DEFAULTS,
       converterVersion: MRT_CONVERTER_VERSION,
     };
   }
 
+  /** Draft yang belum disimpan ke folder `reports`, kalau ada. */
+  private readDraft(
+    safeName: string,
+  ): { content: string; savedAt: string } | null {
+    const draft = this.draftPath(safeName);
+    if (!existsSync(draft)) return null;
+
+    return {
+      content: readFileSync(draft, 'utf-8'),
+      savedAt: statSync(draft).mtime.toISOString(),
+    };
+  }
+
+  /**
+   * `draft: true` -> simpan ke folder sementara saja. Dipakai autosave
+   * Stimulsoft, yang menembak sendiri tiap beberapa menit; tanpa pemisahan ini
+   * template yang dipakai mencetak ikut berubah walau user belum menyimpan.
+   */
   @UseGuards(AuthGuard)
   @Post(':name')
-  save(@Param('name') name: string, @Body() body: { content?: string }) {
+  save(
+    @Param('name') name: string,
+    @Body() body: { content?: string; draft?: boolean },
+  ) {
     if (process.env.NODE_ENV === 'production') {
       throw new HttpException(
         'Menyimpan template dimatikan di production. Desain template di ' +
@@ -94,6 +138,15 @@ export class ReportTemplateController {
       );
     }
 
+    if (body?.draft) {
+      const draft = this.draftPath(safeName);
+      mkdirSync(path.dirname(draft), { recursive: true });
+      writeFileSync(draft, content, 'utf-8');
+
+      this.logger.log(`[save] draft ${safeName} tersimpan (belum dipakai cetak)`);
+      return { name: safeName, draft: true, message: 'Draft tersimpan' };
+    }
+
     // Versi sebelumnya disimpan sekali: mendesain text-mode itu coba-coba, dan
     // kehilangan template yang tadi sudah benar itu mahal.
     if (existsSync(templatePath)) {
@@ -101,7 +154,11 @@ export class ReportTemplateController {
     }
     writeFileSync(templatePath, content, 'utf-8');
 
+    // Draft sudah naik jadi template sungguhan, jadi tidak perlu ditawarkan
+    // lagi saat designer dibuka berikutnya.
+    rmSync(this.draftPath(safeName), { force: true });
+
     this.logger.log(`[save] template ${safeName} tersimpan`);
-    return { name: safeName, message: 'Template tersimpan' };
+    return { name: safeName, draft: false, message: 'Template tersimpan' };
   }
 }
