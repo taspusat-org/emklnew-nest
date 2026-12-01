@@ -21,19 +21,60 @@ import {
 import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
 import { dbMssql } from 'src/common/utils/db';
 import { AuthGuard } from '../auth/auth.guard';
+import { FindAllDto, FindAllParams } from 'src/common/interfaces/all.interface';
 
 @Controller('userrole')
 export class UserroleController {
   constructor(private readonly userroleService: UserroleService) {}
 
+  @UseGuards(AuthGuard)
   @Post()
-  create(@Body() createUserroleDto: CreateUserroleDto) {
-    return this.userroleService.create(createUserroleDto);
+  async create(@Body() createUserroleDto: CreateUserroleDto, @Req() req: any) {
+    const modifiedby = req.user?.user?.username || 'unknown';
+    const trx = await dbMssql.transaction();
+    try {
+      const result = await this.userroleService.create(
+        { ...createUserroleDto, modifiedby } as any,
+        trx,
+      );
+      await trx.commit();
+      return result;
+    } catch (error) {
+      await trx.rollback();
+      throw error;
+    }
   }
 
   @Get(':id')
-  findAll(@Param('id') id: string) {
-    return this.userroleService.findAll(id);
+  async findAll(@Param('id') id: string, @Query() query: FindAllDto) {
+    const { search, page, limit, sortBy, sortDirection, ...filters } = query;
+
+    const params: Partial<FindAllParams> = {
+      search,
+      filters,
+      pagination: {
+        page: page || 1,
+        limit: limit === 0 || !limit ? undefined : limit,
+      },
+      sort: {
+        sortBy: sortBy || 'rolename',
+        sortDirection: (sortDirection || 'asc') as 'asc' | 'desc',
+      },
+    };
+
+    const trx = await dbMssql.transaction();
+    try {
+      const result = await this.userroleService.findAll(
+        String(id),
+        trx,
+        params,
+      );
+      await trx.commit();
+      return result;
+    } catch (error) {
+      await trx.rollback();
+      throw error;
+    }
   }
 
   @UseGuards(AuthGuard)
@@ -49,8 +90,10 @@ export class UserroleController {
     const trx = await dbMssql.transaction();
 
     try {
+      // JANGAN Number(): id user berupa UUID teks, Number() menghasilkan
+      // NaN sehingga where('user_id', ...) tidak pernah cocok.
       const result = await this.userroleService.update(
-        Number(id),
+        String(id),
         data,
         modifiedBy,
         trx,
@@ -65,8 +108,22 @@ export class UserroleController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.userroleService.remove(id);
+  async remove(@Param('id') id: string, @Req() req: any) {
+    const modifiedby = req.user?.user?.username || 'unknown';
+    const trx = await dbMssql.transaction();
+    try {
+      const result = await this.userroleService.remove(
+        String(id),
+        trx,
+        modifiedby,
+      );
+      await trx.commit();
+      return result;
+    } catch (error) {
+      await trx.rollback();
+      throw error;
+    }
   }
 }
