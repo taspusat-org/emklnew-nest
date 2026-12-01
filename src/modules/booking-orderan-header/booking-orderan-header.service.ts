@@ -505,11 +505,18 @@ export class BookingOrderanHeaderService {
         }
       }
 
+      // Tiebreaker WAJIB: tiap halaman diambil lewat query LIMIT/OFFSET
+      // terpisah. Tanpa kunci unik di ORDER BY, dua baris bernilai sama bisa
+      // bertukar urutan antar query sehingga satu baris muncul di dua halaman
+      // -> React melempar "two children with the same key".
+      if (sort?.sortBy !== 'id') {
+        query.orderBy('u.id', 'asc');
+      }
+
       const result = await trx(this.tableName).count('id as total').first();
       const total = result?.total as number;
       const totalPages = Math.ceil(total / limit);
       const data = await query;
-      console.log('data', data);
       const responseType = Number(total) > 500 ? 'json' : 'local';
 
       return {
