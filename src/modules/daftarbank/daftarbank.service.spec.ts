@@ -1,3 +1,4 @@
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Knex } from 'knex';
 import { autoMocker } from 'src/test/automock';
@@ -47,7 +48,7 @@ describe('DaftarBankService', () => {
       .compile();
 
     service = module.get<DaftarBankService>(DaftarBankService);
-    // source() membangun subquery join; tidak relevan untuk db palsu.
+    // source() menunjuk view vdaftarbank; tidak relevan untuk db palsu.
     jest
       .spyOn(service as unknown as { source: () => string }, 'source')
       .mockReturnValue('u');

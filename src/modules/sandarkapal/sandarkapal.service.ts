@@ -73,6 +73,7 @@ interface GridWindow {
 export class SandarkapalService {
   private readonly logger = new Logger(SandarkapalService.name);
   private readonly tableName = 'sandarkapal';
+  private readonly viewName = 'vsandarkapal';
 
   /** Key filter yang diterima dari grid. Key lain diabaikan (bukan 500). */
   private readonly FILTER_COLUMNS: readonly string[] = [
@@ -125,28 +126,13 @@ export class SandarkapalService {
   ) {}
 
   /**
-   * Sumber data grid: sandarkapal + teks/memo status aktif, dibungkus subquery
-   * `u` supaya filter, sort, dan row_number memakai nama kolom yang sama
-   * dengan key grid. Join langsung (bukan view) agar tidak butuh objek DB
-   * tambahan. Kolom = yang dipakai service lama (`info` hanya ada di
-   * migration MSSQL, tidak dipakai).
+   * Sumber data grid: view `vsandarkapal` (sandarkapal + teks/memo status
+   * aktif, dibuat migration `20261130000002_create_vsandarkapal.ts`),
+   * dialiaskan `u` supaya filter, sort, dan row_number memakai nama kolom yang
+   * sama dengan key grid.
    */
-  private source(db: Knex): Knex.QueryBuilder {
-    return db
-      .select(
-        's.id',
-        's.nama',
-        's.keterangan',
-        's.statusaktif',
-        's.modifiedby',
-        's.created_at',
-        's.updated_at',
-        'p.text as statusaktif_text',
-        'p.memo as statusaktif_memo',
-      )
-      .from(`${this.tableName} as s`)
-      .leftJoin('parameter as p', 's.statusaktif', 'p.id')
-      .as('u');
+  private source(): string {
+    return `${this.viewName} as u`;
   }
 
   private applyFilters(
@@ -324,7 +310,7 @@ export class SandarkapalService {
     const { col, dir } = this.resolveOrder(ctx.sortBy, ctx.sortDirection);
 
     const totalRow = await db
-      .from(this.source(db))
+      .from(this.source())
       .count('u.id as total')
       .modify((qb) => this.applyFilters(qb, filters, search))
       .first();
@@ -332,7 +318,7 @@ export class SandarkapalService {
 
     // `dir` berasal dari whitelist ('asc' | 'desc'), aman diinterpolasi.
     const ranked = db
-      .from(this.source(db))
+      .from(this.source())
       .select(
         'u.id',
         db.raw(
@@ -397,7 +383,7 @@ export class SandarkapalService {
       const id = await uuidV7(trx);
       await trx(this.tableName).insert(this.buildInsertData(dto, id));
       const newItem: SandarkapalRow = await trx
-        .from(this.source(trx))
+        .from(this.source())
         .where('u.id', id)
         .first();
       const grid = await this.buildGridWindow(id, dto, trx);
@@ -431,7 +417,7 @@ export class SandarkapalService {
       const limit = Number(pagination?.limit) || 0; // 0 = tanpa limit
 
       const countRow = await db
-        .from(this.source(db))
+        .from(this.source())
         .count('u.id as total')
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
@@ -453,7 +439,7 @@ export class SandarkapalService {
       }
 
       const query = db
-        .from(this.source(db))
+        .from(this.source())
         .select([
           'u.id',
           'u.nama',
@@ -528,7 +514,7 @@ export class SandarkapalService {
       }
 
       const updatedItem: SandarkapalRow = await trx
-        .from(this.source(trx))
+        .from(this.source())
         .where('u.id', id)
         .first();
       const grid = await this.buildGridWindow(id, dto, trx);
@@ -604,19 +590,19 @@ export class SandarkapalService {
     db: Knex,
   ): Knex.QueryBuilder {
     return db
-      .from(this.source(db))
+      .from(this.source())
       .select(this.EXPORT_COLUMNS)
       .modify((qb) => this.applyFilters(qb, filters ?? {}, search))
       .modify((qb) => this.applyOrder(qb, sort?.sortBy, sort?.sortDirection));
   }
 
-  /** Dihitung dari source(): search mencari ke kolom *_text yang hanya ada di join. */
+  /** Dihitung dari view: search mencari ke kolom *_text yang hanya ada di view. */
   async countExportRows(
     { search, filters }: Pick<FindAllParams, 'search' | 'filters'>,
     db: Knex,
   ): Promise<number> {
     const result = await db
-      .from(this.source(db))
+      .from(this.source())
       .count('u.id as total')
       .modify((qb) => this.applyFilters(qb, filters ?? {}, search))
       .first();
