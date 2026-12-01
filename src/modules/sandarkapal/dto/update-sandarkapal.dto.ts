@@ -1,30 +1,18 @@
-import { isRecordExistCI } from 'src/utils/utils.service';
 import { z } from 'zod';
 
-export const UpdateSandarkapalSchema = z
-  .object({
-    id: z.string().optional(),
-    nama: z.string().trim(),
-    keterangan: z.string(),
-    statusaktif: z.string()
-      .min(0, { message: 'statusaktif must be a non-negative integer' }),
-    info: z.string().nullable().optional(),
-    modifiedby: z.string().nullable().optional(),
-  })
-  .superRefine(async (data, ctx) => {
-    const existsName = await isRecordExistCI(
-      'nama',
-      data.nama,
-      'sandarkapal',
-      data.id ?? undefined,
-    );
-    if (existsName) {
-      ctx.addIssue({
-        path: ['nama'],
-        code: 'custom',
-        message: 'Sandar Kapal dengan nama ini sudah ada',
-      });
-    }
-  });
+// Aturan sama dengan create, tanpa cek unik async: cek unik dilakukan di
+// SandarkapalService.update() memakai trx + id dari route.
+export const UpdateSandarkapalSchema = z.object({
+  id: z.string().optional(),
+  nama: z
+    .string()
+    .trim()
+    .min(1, { message: 'NAMA WAJIB DIISI' })
+    .max(100, { message: 'NAMA MAKSIMAL 100 KARAKTER' }),
+  keterangan: z.string().trim().min(1, { message: 'KETERANGAN WAJIB DIISI' }),
+  statusaktif: z.string().min(1, { message: 'STATUS AKTIF WAJIB DIISI' }),
+  statusaktif_text: z.string().nullable().optional(),
+  modifiedby: z.string().nullable().optional(),
+});
 
 export type UpdateSandarkapalDto = z.infer<typeof UpdateSandarkapalSchema>;

@@ -1,14 +1,14 @@
 import { Module } from '@nestjs/common';
-import { DaftarBankController } from './daftarbank.controller';
-import { UtilsModule } from 'src/utils/utils.module';
-import { RedisModule } from 'src/common/redis/redis.module';
 import { LogtrailModule } from 'src/common/logtrail/logtrail.module';
+import { ReportModule } from 'src/common/report/report.module';
+import { UtilsModule } from 'src/utils/utils.module';
 import { AuthModule } from '../auth/auth.module';
-import { RelasiModule } from '../relasi/relasi.module';
+import { DaftarBankController } from './daftarbank.controller';
 import { DaftarBankService } from './daftarbank.service';
 
 @Module({
-  imports: [RedisModule, UtilsModule, AuthModule, LogtrailModule, RelasiModule],
+  // ReportModule menyediakan ReportJobService + ExportJobService.
+  imports: [UtilsModule, AuthModule, LogtrailModule, ReportModule],
   controllers: [DaftarBankController],
   providers: [DaftarBankService],
   exports: [DaftarBankService],
