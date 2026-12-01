@@ -3,86 +3,185 @@ import {
   Injectable,
   InternalServerErrorException,
   HttpException,
+  Logger,
 } from '@nestjs/common';
 
 import { dbMssql } from 'src/common/utils/db';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { withUuidV7, UtilsService, uuidV7, getFetchedPages, calculateItemIndex  } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import * as fs from 'fs';
 import * as path from 'path';
 import { Workbook } from 'exceljs';
+import { Knex } from 'knex';
+import { RunningNumberService } from '../running-number/running-number.service';
 
 @Injectable()
 export class KapalService {
-  private readonly tableName = 'kapal';
+  private readonly logger = new Logger(KapalService.name);
   constructor(
     @Inject('REDIS_CLIENT') private readonly redisService: RedisService,
     private readonly utilsService: UtilsService,
     private readonly logTrailService: LogtrailService,
+    private readonly runningNumberService: RunningNumberService,
   ) {}
+  private readonly tableName = 'kapal';
+  private readonly viewName = 'vkapal';
 
-  async create(createKapalDto: any, trx: any) {
+  private applyFilters(
+    qb: any,
+    filters: Record<string, any>,
+    search?: string,
+  ): void {
+    const excludeSearchKeys = ['statusaktif', 'text', 'memo', 'icon'];
+
+    const searchFields = Object.keys(filters || {}).filter(
+      (k) => !excludeSearchKeys.includes(k),
+    );
+    const dateFields = ['created_at', 'updated_at'];
+
+    if (search && searchFields.length > 0) {
+      const sanitizedValue = String(search).trim();
+      qb.where((query) => {
+        searchFields.forEach((field) => {
+          if (dateFields.includes(field)) {
+            query.orWhereRaw(
+              "TO_CHAR(vk.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+              [field, `%${sanitizedValue}%`],
+            );
+          } else {
+            query.orWhereRaw(`CAST(vk.?? AS TEXT) ILIKE ?`, [
+              field,
+              `%${sanitizedValue}%`,
+            ]);
+          }
+        });
+      });
+    }
+
+    Object.entries(filters || {}).forEach(([key, rawValue]) => {
+      if (rawValue === null || rawValue === undefined || rawValue === '')
+        return;
+
+      const sanitizedValue = String(rawValue);
+      if (dateFields.includes(key)) {
+        qb.andWhereRaw("TO_CHAR(vk.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
+          key,
+          `%${sanitizedValue}%`,
+        ]);
+      } else if (key === 'text' || key === 'memo') {
+        qb.andWhere(`vk.statusaktif_${key}`, '=', sanitizedValue);
+      } else {
+        qb.andWhere(`vk.${key}`, 'ilike', `%${sanitizedValue}%`);
+      }
+    });
+  }
+
+  private buildInsertData(dto: any, uuid?: string): Record<string, any> {
+    return {
+      id: uuid ? uuid : dto.uuid,
+      nama: dto.nama ? dto.nama.toUpperCase() : null,
+      pelayaran_id: dto.pelayaran_id ? dto.pelayaran_id : null,
+      keterangan: dto.keterangan ? dto.keterangan.toUpperCase() : null,
+      statusaktif: dto.statusaktif,
+      info: dto.info ? dto.info.toUpperCase() : null,
+      modifiedby: dto.modifiedby,
+      created_at: dto.created_at || this.utilsService.getTime(),
+      updated_at: dto.updated_at || this.utilsService.getTime(),
+    };
+  }
+
+  private resolvePositionOrder(
+    sortBy: string,
+    sortDirection: string,
+  ): { col: string; dir: 'asc' | 'desc' } {
+    const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
+    switch (sortBy) {
+      case 'statusaktif':
+        return { col: 'text', dir: 'asc' };
+      case 'statusbank':
+        return { col: 'statusbank_text', dir };
+      case 'statusdefault':
+        return { col: 'statusdefault_text', dir };
+      case 'statuslangsungcair':
+        return { col: 'statuslangsungcair_text', dir };
+      default:
+        return { col: sortBy, dir };
+    }
+  }
+
+  async create(CreateKapalDto: any, trx: any) {
     try {
-      const {
-        sortBy,
-        sortDirection,
-        filters,
-        search,
-        page,
-        limit,
-        nama,
-        keterangan,
-        statusaktif,
-        pelayaran_id,
-        modifiedby,
-        created_at,
-        updated_at,
-        info,
-      } = createKapalDto;
+      const { sortBy, sortDirection, filters, search, page, limit, info } =
+        CreateKapalDto;
 
-      const insertData = {
-        nama: nama ? nama.toUpperCase() : null,
-        keterangan: keterangan ? keterangan.toUpperCase() : null,
-        statusaktif: statusaktif,
-        pelayaran_id: pelayaran_id,
-        modifiedby: modifiedby,
-        created_at: created_at || this.utilsService.getTime(),
-        updated_at: updated_at || this.utilsService.getTime(),
-      };
+      const uuid = await uuidV7(trx);
 
-      // Insert the new item
-      const insertedItems = await trx(this.tableName)
-        .insert(await withUuidV7(trx, insertData))
-        .returning('*');
+      const insertData = this.buildInsertData(CreateKapalDto, uuid);
+      await trx(this.tableName).insert(insertData);
+      const newItem = await trx(this.viewName).where('id', uuid).first();
 
-      const newItem = insertedItems[0]; // Get the inserted item
+      const existingData = await trx(`${this.viewName} as vk`)
+        .where('id', newItem.id)
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .first();
 
-      const { data, pagination } = await this.findAll(
+      let posisi: number;
+      let totalItems: number;
+
+      const totalRecords = await trx(`${this.viewName} as vk`)
+        .count('id as total')
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .first();
+      totalItems = Number(totalRecords?.total ?? 0);
+
+      if (existingData) {
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
+          sortBy,
+          sortDirection,
+        );
+        const resultposition = await trx(`${this.viewName} as vk`)
+          .count('* as posisi')
+          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
+          .modify((qb) => this.applyFilters(qb, filters, search))
+          .first();
+
+        posisi = Number(resultposition?.posisi ?? 0);
+      } else {
+        posisi = 1;
+      }
+
+      const pageNumber = Math.ceil(posisi / limit);
+      const totalPages = Math.ceil(totalItems / limit);
+      const fetchedPages = getFetchedPages(pageNumber, totalPages);
+
+      const startPage = fetchedPages[0];
+      const endPage = fetchedPages[fetchedPages.length - 1];
+      const customOffset = (startPage - 1) * limit;
+      const totalDataNeeded = (endPage - startPage + 1) * limit;
+
+      const result = await this.findAll(
         {
-          search,
-          filters,
-          pagination: { page, limit: 0 },
-          sort: { sortBy, sortDirection },
-          isLookUp: false, // Set based on your requirement (e.g., lookup flag)
+          search: search || '',
+          filters: filters || {},
+          pagination: { page: startPage, limit: totalDataNeeded, customOffset },
+          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          isLookUp: false,
+          useCustomOffset: true,
         },
         trx,
       );
 
-      let itemIndex = data.findIndex(
-        (item) => String(item.id) === String(newItem.id),
-      );
-      if (itemIndex === -1) {
-        itemIndex = 0;
-      }
+      const allFetchedData = result?.data ?? [];
+      const pagedData: Record<number, any[]> = {};
+      let dataIndex = 0;
+      fetchedPages.forEach((pageNum) => {
+        pagedData[pageNum] = allFetchedData.slice(dataIndex, dataIndex + limit);
+        dataIndex += limit;
+      });
 
-      const pageNumber = Math.floor(itemIndex / limit) + 1;
-
-      await this.redisService.set(
-        `${this.tableName}-allItems`,
-        JSON.stringify(data),
-      );
+      const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
 
       await this.logTrailService.create(
         {
@@ -97,10 +196,17 @@ export class KapalService {
         trx,
       );
 
+      await this.redisService.set(
+        `${this.tableName}-page-${pageNumber}`,
+        JSON.stringify(allFetchedData),
+      );
+
       return {
         newItem,
+        itemIndex: itemIndex.zeroBasedIndex,
         pageNumber,
-        itemIndex,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
       throw new Error(`Error creating kapal: ${error.message}`);
@@ -108,266 +214,213 @@ export class KapalService {
   }
 
   async findAll(
-    { search, filters, pagination, sort, isLookUp }: FindAllParams,
-    trx: any,
+    {
+      search,
+      filters,
+      pagination,
+      sort,
+      isLookUp,
+      useCustomOffset,
+    }: FindAllParams,
+    trx: Knex.Transaction,
   ) {
     try {
-      let { page, limit } = pagination ?? {};
-      page = page ?? 1;
-      limit = limit ?? 0;
+      const { page = 1, limit = 0, customOffset } = pagination ?? {};
 
-      if (isLookUp) {
-        const acoCountResult = await trx(this.tableName)
-          .count('id as total')
-          .first();
+      const sortBy = sort?.sortBy || 'nama';
+      const sortDirection =
+        sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+      const safeFilters = filters || {};
+      const countResult = await trx(`${this.viewName} as vk`)
+        .count('vk.id as total')
+        .modify((qb) => this.applyFilters(qb, safeFilters, search))
+        .first();
+      const total = Number(countResult?.total ?? 0);
 
-        const acoCount = acoCountResult?.total || 0;
-
-        if (Number(acoCount) > 500) {
-          return { data: { type: 'json' } };
-        } else {
-          limit = 0;
-        }
+      if (isLookUp && total > 500) {
+        return {
+          data: [],
+          type: 'json',
+          total,
+          pagination: {
+            currentPage: 1,
+            totalPages: 0,
+            totalItems: total,
+            itemsPerPage: 0,
+          },
+        };
       }
 
-      const query = trx(`${this.tableName} as u`)
-        .select([
-          'u.id as id',
-          'u.nama',
-          'u.keterangan',
-          'u.statusaktif',
-          'u.pelayaran_id',
-          'pelayaran.nama as pelayaran',
-          'u.modifiedby',
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-          'p.memo',
-          'p.text',
-        ])
-        .leftJoin('parameter as p', 'u.statusaktif', 'p.id')
-        .leftJoin('pelayaran', 'u.pelayaran_id', 'pelayaran.id');
+      const query = trx(`${this.viewName} as vk`).select([
+        'vk.id',
+        'vk.nama',
+        'vk.pelayaran_id',
+        'vk.pelayaran_nama',
+        'vk.keterangan',
+        'vk.statusaktif',
+        'vk.text',
+        'vk.memo',
+        'vk.info',
+        'vk.modifiedby',
+        trx.raw(
+          "to_char(vk.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+        ),
+        trx.raw(
+          "to_char(vk.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+        ),
+      ]);
 
-      const excludeSearchKeys = ['statusaktif', 'pelayaran_id'];
+      query.modify((qb) => this.applyFilters(qb, safeFilters, search));
 
-      const searchFields = Object.keys(filters || {}).filter(
-        (k) => !excludeSearchKeys.includes(k),
-      );
+      if (sortBy === 'statusaktif') {
+        query.orderBy('vk.text', sortDirection);
+      } else {
+        query.orderBy(`vk.${sortBy}`, sortDirection);
+      }
+
+      const offset =
+        useCustomOffset === true && customOffset !== undefined
+          ? customOffset
+          : (page - 1) * limit;
 
       if (limit > 0) {
-        const offset = (page - 1) * limit;
-        query.limit(limit).offset(offset);
-      }
-
-      if (search) {
-        const sanitizedValue = String(search).trim();
-
-        query.where((qb) => {
-          searchFields.forEach((field) => {
-            if (['created_at', 'updated_at'].includes(field)) {
-              qb.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-                field,
-                `%${sanitizedValue}%`,
-              ]);
-            } else if (field === 'memo') {
-              qb.orWhere('p.memo', 'ilike', `%${sanitizedValue}%`);
-            } else if (field === 'text') {
-              qb.orWhere('p.text', 'ilike', `%${sanitizedValue}%`);
-            } else if (field === 'pelayaran') {
-              qb.orWhere('pelayaran.nama', 'ilike', `%${sanitizedValue}%`);
-            } else {
-              qb.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
-            }
-          });
-        });
-      }
-
-      if (filters) {
-        for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value);
-          if (value) {
-            if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
-            } else if (key === 'pelayaran') {
-              query.andWhere(`pelayaran.nama`, 'ilike', `%${sanitizedValue}%`);
-            } else if (key === 'text' || key === 'memo') {
-              query.andWhere(`p.${key}`, '=', sanitizedValue);
-            } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
-            }
-          }
-        }
-      }
-
-      const result = await trx(this.tableName).count('id as total').first();
-      const total = result?.total as number;
-      const totalPages = Math.ceil(total / limit);
-
-      if (sort?.sortBy && sort?.sortDirection) {
-        query.orderBy(sort.sortBy, sort.sortDirection);
+        query.offset(offset).limit(limit);
       }
 
       const data = await query;
-
-      const responseType = Number(total) > 500 ? 'json' : 'local';
+      const totalPages = Math.ceil(total / limit);
+      const responseType = total > 500 ? 'json' : 'local';
 
       return {
-        data: data,
+        data,
         type: responseType,
         total,
         pagination: {
-          currentPage: page,
-          totalPages: totalPages,
+          currentPage: Number(page),
+          totalPages,
           totalItems: total,
           itemsPerPage: limit,
         },
       };
     } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
-    }
-  }
-
-  async findAllByIds(ids: { id: string }[]) {
-    try {
-      const idList = ids.map((item) => item.id);
-
-      const query = dbMssql(`${this.tableName} as m`)
-        .select([
-          'm.id as id',
-          'm.nama',
-          'm.keterangan',
-          'm.statusaktif',
-          'm.pelayaran_id',
-          'm.modifiedby',
-          dbMssql.raw(
-            "TO_CHAR(m.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
-          ),
-          dbMssql.raw(
-            "TO_CHAR(m.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
-          ),
-        ])
-        .whereIn('m.id', idList)
-        .orderBy('m.nama', 'ASC');
-
-      const data = await query;
-
-
-      return data;
-    } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
-    }
-  }
-  async getById(id: string, trx: any) {
-    try {
-      const result = await trx(this.tableName).where('id', id).first();
-
-      if (!result) {
-        throw new Error('Data not found');
-      }
-
-      return result;
-    } catch (error) {
-      console.error('Error fetching data by id:', error);
-      throw new Error('Failed to fetch data by id');
+      this.logger.error('Error fetching kapal data', error?.stack);
+      throw new InternalServerErrorException('Failed to fetch kapal data');
     }
   }
 
   async update(id: string, data: any, trx: any) {
     try {
-      const existingData = await trx(this.tableName).where('id', id).first();
+      const existedData = await trx(this.tableName).where('id', id).first();
 
-      if (!existingData) {
+      if (!existedData) {
         throw new Error('Kapal not found');
       }
 
-      const {
-        sortBy,
-        sortDirection,
-        filters,
-        search,
-        page,
-        limit,
-        id: skipId,
-        statusaktif_nama,
-        pelayaran,
-        ...insertData
-      } = data;
+      const { sortBy, sortDirection, filters, search, limit } = data;
+      const insertData = this.buildInsertData(data);
+      delete insertData.id;
+      delete insertData.created_at;
 
-      // Uppercase HANYA kolom teks manusiawi di bawah. Sisanya (id, *_id,
-      // status*, dan kolom FK lain) adalah identifier: mayoritas id master
-      // kini uuid v7 HURUF KECIL, jadi blanket uppercase menulis id yang
-      // tidak ada. Tanpa FK, Postgres menerimanya diam-diam sehingga lookup
-      // tampil kosong dan perubahan terlihat "tidak tersimpan" — lihat
-      // pengeluaranheader.service.ts.
-      ['nama', 'keterangan'].forEach((field) => {
-        if (typeof insertData[field] === 'string') {
-          insertData[field] = insertData[field].toUpperCase();
+      Object.keys(insertData).forEach((key) => {
+        if (typeof insertData[key] === 'string') {
+          insertData[key] = insertData[key].toUpperCase();
         }
       });
-      const hasChanges = this.utilsService.hasChanges(insertData, existingData);
+
+      const hasChanges = this.utilsService.hasChanges(insertData, existedData);
 
       if (hasChanges) {
         insertData.updated_at = this.utilsService.getTime();
         await trx(this.tableName).where('id', id).update(insertData);
       }
+      const updatedItem = await trx(this.viewName).where('id', id).first();
 
-      const { data: filteredData, pagination } = await this.findAll(
+      const existingData = await trx(`${this.viewName} as vk`)
+        .where('id', updatedItem.id)
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .first();
+
+      let posisi: number;
+      let totalItems: number;
+
+      const totalRecords = await trx(`${this.viewName} as vk`)
+        .count('id as total')
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .first();
+      totalItems = Number(totalRecords?.total ?? 0);
+      if (existingData) {
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
+          sortBy,
+          sortDirection,
+        );
+        const resultposition = await trx(`${this.viewName} as vk`)
+          .count('* as posisi')
+          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
+          .modify((qb) => this.applyFilters(qb, filters, search))
+          .first();
+
+        posisi = Number(resultposition?.posisi ?? 0);
+      } else {
+        posisi = 1;
+      }
+
+      const pageNumber = Math.ceil(posisi / limit);
+      const totalPages = Math.ceil(totalItems / limit);
+      const fetchedPages = getFetchedPages(pageNumber, totalPages);
+
+      const startPage = fetchedPages[0];
+      const endPage = fetchedPages[fetchedPages.length - 1];
+      const customOffset = (startPage - 1) * limit;
+      const totalDataNeeded = (endPage - startPage + 1) * limit;
+
+      const result = await this.findAll(
         {
-          search,
-          filters,
-          pagination: { page, limit: 0 },
-          sort: { sortBy, sortDirection },
-          isLookUp: false, // Set based on your requirement (e.g., lookup flag)
+          search: search || '',
+          filters: filters || {},
+          pagination: { page: startPage, limit: totalDataNeeded, customOffset },
+          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          isLookUp: false,
+          useCustomOffset: true,
         },
         trx,
       );
 
-      // Cari index item yang baru saja diupdate
-      let itemIndex = filteredData.findIndex(
-        (item) => String(item.id) === String(id),
-      );
-      if (itemIndex === -1) {
-        itemIndex = 0;
-      }
+      const allFetchedData = result?.data ?? [];
+      const pagedData: Record<number, any[]> = {};
+      let dataIndex = 0;
+      fetchedPages.forEach((pageNum) => {
+        pagedData[pageNum] = allFetchedData.slice(dataIndex, dataIndex + limit);
+        dataIndex += limit;
+      });
 
-      const itemsPerPage = limit || 10; // Default 10 items per page, atau yang dikirimkan dari frontend
-      const pageNumber = Math.floor(itemIndex / itemsPerPage) + 1;
-
-      const endIndex = pageNumber * itemsPerPage;
-      const limitedItems = filteredData.slice(0, endIndex);
-      await this.redisService.set(
-        `${this.tableName}-allItems`,
-        JSON.stringify(limitedItems),
-      );
-
+      const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
       await this.logTrailService.create(
         {
           namatabel: this.tableName,
           postingdari: 'EDIT KAPAL',
-          idtrans: id,
-          nobuktitrans: id,
+          idtrans: updatedItem.id,
+          nobuktitrans: updatedItem.id,
           aksi: 'EDIT',
-          datajson: JSON.stringify(data),
-          modifiedby: data.modifiedby,
+          datajson: JSON.stringify(updatedItem),
+          modifiedby: updatedItem.modifiedby,
         },
         trx,
       );
 
+      await this.redisService.set(
+        `${this.tableName}-page-${pageNumber}`,
+        JSON.stringify(allFetchedData),
+      );
       return {
-        updatedItem: {
-          id,
-          ...data,
-        },
+        updatedItem,
+        itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
         pageNumber,
-        itemIndex,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
-      console.error('Error updating kapal:', error);
-      throw new Error('Failed to update kapal');
+      console.error('Error updating Kapal:', error);
+      throw new Error('Failed to update Kapal');
     }
   }
 
@@ -402,6 +455,112 @@ export class KapalService {
       throw new InternalServerErrorException('Failed to delete data');
     }
   }
+
+  private readonly EXPORT_COLUMNS = [
+    'vk.nama',
+    'vk.pelayaran_nama',
+    'vk.keterangan',
+    'vk.text',
+  ];
+
+  buildExportQuery(
+    {
+      search,
+      filters,
+      sort,
+    }: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    db: any,
+  ) {
+    const safeFilters = filters || {};
+    const sortBy = sort?.sortBy || 'nama';
+    const sortDirection =
+      sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+
+    const query = db(`${this.viewName} as vk`)
+      .select(this.EXPORT_COLUMNS)
+      .modify((qb: any) => this.applyFilters(qb, safeFilters, search));
+
+    if (sortBy === 'statusaktif') {
+      query.orderBy('vk.text', 'asc');
+    } else if (sortBy === 'statusbank') {
+      query.orderBy('vk.statusbank_text', sortDirection);
+    } else if (sortBy === 'statusdefault') {
+      query.orderBy('vk.statusdefault_text', sortDirection);
+    } else if (sortBy === 'statuslangsungcair') {
+      query.orderBy('vk.statuslangsungcair_text', sortDirection);
+    } else {
+      query.orderBy(`vk.${sortBy}`, sortDirection);
+    }
+
+    return query;
+  }
+
+  async countExportRows(
+    { search, filters }: Pick<FindAllParams, 'search' | 'filters'>,
+    db: any,
+  ): Promise<number> {
+    const result = await db(`${this.tableName} as vk`)
+      .count('vk.id as total')
+      .modify((qb: any) => this.applyFilters(qb, filters || {}, search))
+      .first();
+
+    return Number(result?.total ?? 0);
+  }
+
+  async loadReportData(
+    params: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    { username, judullaporan }: { username: string; judullaporan?: string },
+    db: any,
+  ) {
+    const rows = await this.buildExportQuery(params, db);
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const tglcetak =
+      `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
+      `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    return rows.map((row: any) => ({
+      ...row,
+      judullaporan: judullaporan ?? 'Laporan Kapal',
+      usercetak: username,
+      tglcetak,
+      judul: 'PT.TRANSPORINDO AGUNG SEJAHTERA',
+    }));
+  }
+
+  readonly exportSheet = {
+    sheetName: 'Data Export',
+    titleLines: [
+      'PT. TRANSPORINDO AGUNG SEJAHTERA',
+      'LAPORAN KAPAL',
+      'Data Export',
+    ],
+    headers: [
+      'NO.',
+      'NAMA',
+      'PELAYARAN',
+      'KETERANGAN',
+      'STATUS AKTIF',
+    ],
+    columnWidths: [
+      5, 25, 25, 50, 15,
+    ],
+    columnFormats: [
+      null, // NO.
+      null, // NAMA
+      null, // PELAYARAN
+      { wrapText: true }, // KETERANGAN
+      { align: 'center' as const }, // STATUS AKTIF
+    ],
+    mapRow: (row: any, rowNumber: number) => [
+      rowNumber,
+      row.nama,
+      row.pelayaran_nama,
+      row.keterangan,
+      row.text,
+    ],
+  };
 
   async exportToExcel(data: any[]) {
     const workbook = new Workbook();
