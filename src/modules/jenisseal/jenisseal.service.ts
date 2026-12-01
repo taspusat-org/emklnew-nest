@@ -1,6 +1,7 @@
 import {
   ConflictException,
   HttpException,
+  Inject,
   Injectable,
   InternalServerErrorException,
   Logger,
@@ -23,19 +24,13 @@ import { Knex } from 'knex';
 @Injectable()
 export class JenissealService {
   private readonly logger = new Logger(JenissealService.name);
-  // Nama tabel — dipakai untuk query SQL, redis key & logtrail namatabel.
-  // Frontend membaca redis `jenisseal-page-<n>`, jadi JANGAN diubah.
-  private readonly tableName = 'jenisseal';
   constructor(
-    // Inject wrapper RedisService (BUKAN raw 'REDIS_CLIENT'). Wrapper membungkus
-    // set/get/del dengan try/catch → cache bersifat best-effort: saat Redis mati,
-    // create/update tetap sukses (lanjut tanpa cache) alih-alih gagal 500 "Stream
-    // isn't writeable and enableOfflineQueue options is false". Raw client dengan
-    // enableOfflineQueue:false akan langsung reject saat koneksi putus.
-    private readonly redisService: RedisService,
+    @Inject('REDIS_CLIENT') private readonly redisService: RedisService,
     private readonly utilsService: UtilsService,
     private readonly logTrailService: LogtrailService,
   ) {}
+  private readonly tableName = 'jenisseal';
+  private readonly viewName = 'vjenisseal';
 
   // Deteksi pelanggaran FOREIGN KEY MSSQL (error 547). jenisseal.statusaktif
   // punya FK ke parameter, dan tabel transaksi punya FK ke jenisseal.id.
@@ -51,75 +46,58 @@ export class JenissealService {
     );
   }
 
-  // Data turunan (text/memo status aktif) diambil via JOIN ke `parameter` (`par`)
-  // pada statusaktif. Builder ini dipakai bersama oleh findAll, count, dan
-  // perhitungan posisi agar filter/sort konsisten.
-  private baseQuery(trx: any) {
-    return trx
-      .from(trx.raw(`${this.tableName} as jo`))
-      .leftJoin(
-        trx.raw('parameter as par'),
-        'jo.statusaktif',
-        'par.id',
-      );
-  }
-
   private applyFilters(
     qb: any,
     filters: Record<string, any>,
     search?: string,
   ): void {
-    const excludeSearchKeys: string[] = [];
+    const excludeSearchKeys = ['statusaktif', 'text', 'memo', 'icon'];
 
     const searchFields = Object.keys(filters || {}).filter(
       (k) => !excludeSearchKeys.includes(k),
     );
     const dateFields = ['created_at', 'updated_at'];
 
-    if (search && filters && Object.keys(filters).length > 0) {
+    if (search && searchFields.length > 0) {
       const sanitizedValue = String(search).trim();
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
-            query.orWhereRaw("TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
+            query.orWhereRaw(
+              "TO_CHAR(vjs.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+              [field, `%${sanitizedValue}%`],
+            );
+          } else {
+            query.orWhereRaw(`CAST(vjs.?? AS TEXT) ILIKE ?`, [
               field,
               `%${sanitizedValue}%`,
             ]);
-          } else if (field === 'statusaktif') {
-            // Cari berdasarkan teks status aktif (par.text), bukan id UUID.
-            query.orWhere('par.text', 'ilike', `%${sanitizedValue}%`);
-          } else {
-            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
           }
         });
       });
     }
 
     Object.entries(filters || {}).forEach(([key, rawValue]) => {
-      if (excludeSearchKeys.includes(key)) return;
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
       const sanitizedValue = String(rawValue);
       if (dateFields.includes(key)) {
-        qb.andWhereRaw("TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
+        qb.andWhereRaw("TO_CHAR(vjs.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
           `%${sanitizedValue}%`,
         ]);
-      } else if (key === 'statusaktif') {
-        // Filter status aktif memakai id parameter (exact match).
-        qb.andWhere('jo.statusaktif', sanitizedValue);
+      } else if (key === 'text' || key === 'memo') {
+        qb.andWhere(`vjs.statusaktif_${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`jo.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`vjs.${key}`, 'ilike', `%${sanitizedValue}%`);
       }
     });
   }
 
   private buildInsertData(dto: any, uuid?: string): Record<string, any> {
-    // Hanya nama & keterangan yang di-uppercase. statusaktif adalah id parameter
-    // (varchar UUID) — JANGAN diubah-ubah casing-nya.
     return {
-      id: uuid ? uuid : dto.id, // id (uuidV7)
+      id: uuid ? uuid : dto.uuid,
       nama: dto.nama ? dto.nama.toUpperCase() : null,
       keterangan: dto.keterangan ? dto.keterangan.toUpperCase() : null,
       statusaktif: dto.statusaktif,
@@ -132,91 +110,55 @@ export class JenissealService {
   private resolvePositionOrder(
     sortBy: string,
     sortDirection: string,
-  ): { col: string; valueKey: string; dir: 'asc' | 'desc' } {
+  ): { col: string; dir: 'asc' | 'desc' } {
     const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
     switch (sortBy) {
       case 'statusaktif':
-        // findAll: hardcode 'asc' pada par.text
-        return { col: 'par.text', valueKey: 'statusaktif_text', dir: 'asc' };
+        return { col: 'text', dir: 'asc' }; 
+      case 'statusbank':
+        return { col: 'statusbank_text', dir };
+      case 'statusdefault':
+        return { col: 'statusdefault_text', dir };
+      case 'statuslangsungcair':
+        return { col: 'statuslangsungcair_text', dir };
       default:
-        return { col: `jo.${sortBy}`, valueKey: sortBy, dir };
+        return { col: sortBy, dir };
     }
   }
 
-  async create(createJenissealDto: any, trx: any) {
+  async create(CreateJenissealDto: any, trx: any) {
     try {
-      const {
-        sortBy = 'nama',
-        sortDirection = 'asc',
-        filters,
-        search,
-        page,
-        limit,
-      } = createJenissealDto;
+      const { sortBy, sortDirection, filters, search, page, limit, info } =
+        CreateJenissealDto;
 
       const uuid = await uuidV7(trx);
 
-      const insertData = this.buildInsertData(createJenissealDto, uuid);
+      const insertData = this.buildInsertData(CreateJenissealDto, uuid);
       await trx(this.tableName).insert(insertData);
-      // id varchar UUID (bukan auto-increment) → orderBy('id','desc').first()
-      // TIDAK mengembalikan baris baru. Ambil langsung by uuid yang baru
-      // di-generate & insert.
-      const newItem = await this.baseQuery(trx)
-        .select(
-          'jo.id as id',
-          'jo.nama',
-          'jo.keterangan',
-          'jo.statusaktif',
-          'jo.modifiedby',
-          trx.raw("TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-          'par.memo as memo',
-          'par.text as text',
-          'par.text as statusaktif_text',
-        )
-        .where('jo.id', uuid)
-        .first();
+      const newItem = await trx(this.viewName).where('id', uuid).first();
 
-      const existingData = await this.baseQuery(trx)
-        .select('jo.*', 'par.text as statusaktif_text')
-        .where('jo.id', uuid)
+      const existingData = await trx(`${this.viewName} as vjs`)
+        .where('id', newItem.id)
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
 
-      // 3. Hitung posisi & total dengan filter yang sama
       let posisi: number;
       let totalItems: number;
 
-      // totalItems selalu dihitung dengan filter — fix bug utama
-      const totalRecords = await this.baseQuery(trx)
-        .count('jo.id as total')
+      const totalRecords = await trx(`${this.viewName} as vjs`)
+        .count('id as total')
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
       totalItems = Number(totalRecords?.total ?? 0);
 
       if (existingData) {
-        // Hitung posisi memakai kolom & arah yang SAMA dengan urutan tampil grid
-        // (findAll). Untuk kolom status, bandingkan nilai TEKS dari baris hasil
-        // join, bukan id UUID — supaya fokus baris setelah simpan tepat.
-        const { col, valueKey, dir } = this.resolvePositionOrder(
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
           sortBy,
           sortDirection,
         );
-        const resultposition = await this.baseQuery(trx)
+        const resultposition = await trx(`${this.viewName} as vjs`)
           .count('* as posisi')
-          .where((qb) => {
-            // MSSQL ORDER BY ASC menaruh baris bernilai NULL paling ATAS, tetapi
-            // `col <= value` TIDAK ikut menghitung baris NULL → posisi baris baru
-            // undercount sebanyak jumlah baris NULL → pageNumber/itemIndex
-            // meleset → baris baru jatuh di luar window yang dimuat → fokus
-            // setelah simpan tidak mendarat di baris itu. Sertakan baris NULL
-            // pada hitungan ascending. (DESC: NULL di paling bawah → cukup `>=`.)
-            if (dir === 'desc') {
-              qb.where(col, '>=', existingData[valueKey]);
-            } else {
-              qb.where(col, '<=', existingData[valueKey]).orWhereNull(col);
-            }
-          })
+          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 
@@ -225,7 +167,6 @@ export class JenissealService {
         posisi = 1;
       }
 
-      // 4. Pagination
       const pageNumber = Math.ceil(posisi / limit);
       const totalPages = Math.ceil(totalItems / limit);
       const fetchedPages = getFetchedPages(pageNumber, totalPages);
@@ -235,16 +176,12 @@ export class JenissealService {
       const customOffset = (startPage - 1) * limit;
       const totalDataNeeded = (endPage - startPage + 1) * limit;
 
-      // 5. Fetch sekali, split di memory
       const result = await this.findAll(
         {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: {
-            sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
-          },
+          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -261,7 +198,6 @@ export class JenissealService {
 
       const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
 
-      // 6. Side-effects
       await this.logTrailService.create(
         {
           namatabel: this.tableName,
@@ -288,16 +224,19 @@ export class JenissealService {
         pagedData,
       };
     } catch (error) {
-      if (error instanceof HttpException) throw error;
-      if (this.isForeignKeyError(error)) {
-        throw new ConflictException('Status Aktif yang dipilih tidak valid.');
-      }
       throw new Error(`Error creating jenis seal: ${error.message}`);
     }
   }
 
   async findAll(
-    { search, filters, pagination, sort, useCustomOffset }: FindAllParams,
+    {
+      search,
+      filters,
+      pagination,
+      sort,
+      isLookUp,
+      useCustomOffset,
+    }: FindAllParams,
     trx: Knex.Transaction,
   ) {
     try {
@@ -305,37 +244,51 @@ export class JenissealService {
 
       const sortBy = sort?.sortBy || 'nama';
       const sortDirection =
-        sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
+        sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
       const safeFilters = filters || {};
-
-      // Count dengan filter yang sama (fix: dulu count seluruh tabel tanpa
-      // filter → totalPages salah saat filtering).
-      const countResult = await this.baseQuery(trx)
-        .count('jo.id as total')
+      const countResult = await trx(`${this.viewName} as vjs`)
+        .count('vjs.id as total')
         .modify((qb) => this.applyFilters(qb, safeFilters, search))
         .first();
       const total = Number(countResult?.total ?? 0);
 
-      // Data + kolom turunan (text/memo status aktif)
-      const query = this.baseQuery(trx).select([
-        'jo.id as id',
-        'jo.nama',
-        'jo.keterangan',
-        'jo.statusaktif',
-        'jo.modifiedby',
-        trx.raw("TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-        trx.raw("TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-        'par.memo as memo',
-        'par.text as text',
-        'par.text as statusaktif_text',
+      if (isLookUp && total > 500) {
+        return {
+          data: [],
+          type: 'json',
+          total,
+          pagination: {
+            currentPage: 1,
+            totalPages: 0,
+            totalItems: total,
+            itemsPerPage: 0,
+          },
+        };
+      }
+
+      const query = trx(`${this.viewName} as vjs`).select([
+        'vjs.id',
+        'vjs.nama',
+        'vjs.keterangan',
+        'vjs.statusaktif',
+        'vjs.text',
+        'vjs.memo',
+        'vjs.info',
+        'vjs.modifiedby',
+        trx.raw(
+          "to_char(vjs.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+        ),
+        trx.raw(
+          "to_char(vjs.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+        ),
       ]);
 
       query.modify((qb) => this.applyFilters(qb, safeFilters, search));
 
       if (sortBy === 'statusaktif') {
-        query.orderBy('par.text', 'asc');
+        query.orderBy('vjs.text', sortDirection);
       } else {
-        query.orderBy(`jo.${sortBy}`, sortDirection);
+        query.orderBy(`vjs.${sortBy}`, sortDirection);
       }
 
       const offset =
@@ -363,57 +316,8 @@ export class JenissealService {
         },
       };
     } catch (error) {
-      this.logger.error('Error fetching jenisseal data', error?.stack);
-      throw new InternalServerErrorException('Failed to fetch jenisseal data');
-    }
-  }
-
-  async findAllByIds(ids: { id: string }[]) {
-    try {
-      const idList = ids.map((item) => item.id);
-
-      const query = dbMssql(`${this.tableName} as jo`)
-        .select([
-          'jo.id as id',
-          'jo.nama',
-          'jo.keterangan',
-          'jo.statusaktif',
-          'jo.modifiedby',
-          dbMssql.raw(
-            "TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
-          ),
-          dbMssql.raw(
-            "TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
-          ),
-          'par.memo',
-          'par.text',
-        ])
-        .leftJoin('parameter as par', 'jo.statusaktif', 'par.id')
-        .whereIn('jo.id', idList)
-        .orderBy('jo.nama', 'ASC');
-
-      const data = await query;
-
-
-      return data;
-    } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
-    }
-  }
-
-  async getById(id: string, trx: any) {
-    try {
-      const result = await trx(this.tableName).where('id', id).first();
-
-      if (!result) {
-        throw new Error('Data not found');
-      }
-
-      return result;
-    } catch (error) {
-      console.error('Error fetching data by id:', error);
-      throw new Error('Failed to fetch data by id');
+      this.logger.error('Error fetching jenis seal data', error?.stack);
+      throw new InternalServerErrorException('Failed to fetch jenis seal data');
     }
   }
 
@@ -422,25 +326,19 @@ export class JenissealService {
       const existedData = await trx(this.tableName).where('id', id).first();
 
       if (!existedData) {
-        throw new Error('Jenis Seal not found');
+        throw new Error('Jenisseal not found');
       }
 
-      const {
-        sortBy = 'nama',
-        sortDirection = 'asc',
-        filters,
-        search,
-        limit,
-      } = data;
+      const { sortBy, sortDirection, filters, search, limit } = data;
+      const insertData = this.buildInsertData(data);
+      delete insertData.id;
+      delete insertData.created_at;
 
-      // Bangun payload update — uppercase hanya nama & keterangan. JANGAN ikut
-      // menulis created_at (akan reset tanggal dibuat setiap edit).
-      const insertData: Record<string, any> = {
-        nama: data.nama ? data.nama.toUpperCase() : null,
-        keterangan: data.keterangan ? data.keterangan.toUpperCase() : null,
-        statusaktif: data.statusaktif,
-        modifiedby: data.modifiedby,
-      };
+      Object.keys(insertData).forEach((key) => {
+        if (typeof insertData[key] === 'string') {
+          insertData[key] = insertData[key].toUpperCase();
+        }
+      });
 
       const hasChanges = this.utilsService.hasChanges(insertData, existedData);
 
@@ -448,43 +346,29 @@ export class JenissealService {
         insertData.updated_at = this.utilsService.getTime();
         await trx(this.tableName).where('id', id).update(insertData);
       }
+      const updatedItem = await trx(this.viewName).where('id', id).first();
 
-      const existingData = await this.baseQuery(trx)
-        .select('jo.*', 'par.text as statusaktif_text')
-        .where('jo.id', id)
+      const existingData = await trx(`${this.viewName} as vjs`)
+        .where('id', updatedItem.id)
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
 
-      // 3. Hitung posisi & total dengan filter yang sama
       let posisi: number;
       let totalItems: number;
 
-      const totalRecords = await this.baseQuery(trx)
-        .count('jo.id as total')
+      const totalRecords = await trx(`${this.viewName} as vjs`)
+        .count('id as total')
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
       totalItems = Number(totalRecords?.total ?? 0);
-
       if (existingData) {
-        const { col, valueKey, dir } = this.resolvePositionOrder(
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
           sortBy,
           sortDirection,
         );
-        const resultposition = await this.baseQuery(trx)
+        const resultposition = await trx(`${this.viewName} as vjs`)
           .count('* as posisi')
-          .where((qb) => {
-            // MSSQL ORDER BY ASC menaruh baris bernilai NULL paling ATAS, tetapi
-            // `col <= value` TIDAK ikut menghitung baris NULL → posisi baris baru
-            // undercount sebanyak jumlah baris NULL → pageNumber/itemIndex
-            // meleset → baris baru jatuh di luar window yang dimuat → fokus
-            // setelah simpan tidak mendarat di baris itu. Sertakan baris NULL
-            // pada hitungan ascending. (DESC: NULL di paling bawah → cukup `>=`.)
-            if (dir === 'desc') {
-              qb.where(col, '>=', existingData[valueKey]);
-            } else {
-              qb.where(col, '<=', existingData[valueKey]).orWhereNull(col);
-            }
-          })
+          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 
@@ -493,7 +377,6 @@ export class JenissealService {
         posisi = 1;
       }
 
-      // 4. Pagination
       const pageNumber = Math.ceil(posisi / limit);
       const totalPages = Math.ceil(totalItems / limit);
       const fetchedPages = getFetchedPages(pageNumber, totalPages);
@@ -503,16 +386,12 @@ export class JenissealService {
       const customOffset = (startPage - 1) * limit;
       const totalDataNeeded = (endPage - startPage + 1) * limit;
 
-      // 5. Fetch sekali, split di memory
       const result = await this.findAll(
         {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: {
-            sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
-          },
+          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -532,11 +411,11 @@ export class JenissealService {
         {
           namatabel: this.tableName,
           postingdari: 'EDIT JENIS SEAL',
-          idtrans: id,
-          nobuktitrans: id,
+          idtrans: updatedItem.id,
+          nobuktitrans: updatedItem.id,
           aksi: 'EDIT',
-          datajson: JSON.stringify(data),
-          modifiedby: data.modifiedby,
+          datajson: JSON.stringify(updatedItem),
+          modifiedby: updatedItem.modifiedby,
         },
         trx,
       );
@@ -546,22 +425,15 @@ export class JenissealService {
         JSON.stringify(allFetchedData),
       );
       return {
-        updatedItem: {
-          id,
-          ...data,
-        },
+        updatedItem,
         itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
         pageNumber,
         fetchedPages,
         pagedData,
       };
     } catch (error) {
-      console.error('Error updating jenis seal:', error);
-      if (error instanceof HttpException) throw error;
-      if (this.isForeignKeyError(error)) {
-        throw new ConflictException('Status Aktif yang dipilih tidak valid.');
-      }
-      throw new Error('Failed to update jenis seal');
+      console.error('Error updating Jenisseal:', error);
+      throw new Error('Failed to update Jenisseal');
     }
   }
 
@@ -593,14 +465,111 @@ export class JenissealService {
       if (error instanceof HttpException) {
         throw error;
       }
-      if (this.isForeignKeyError(error)) {
-        throw new ConflictException(
-          'Jenis Seal tidak dapat dihapus karena sudah digunakan pada transaksi lain.',
-        );
-      }
       throw new InternalServerErrorException('Failed to delete data');
     }
   }
+
+  private readonly EXPORT_COLUMNS = [
+    'vjs.nama',
+    'vjs.keterangan',
+    'vjs.text',
+  ];
+
+  buildExportQuery(
+    {
+      search,
+      filters,
+      sort,
+    }: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    db: any,
+  ) {
+    const safeFilters = filters || {};
+    const sortBy = sort?.sortBy || 'nama';
+    const sortDirection =
+      sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+
+    const query = db(`${this.viewName} as vjs`)
+      .select(this.EXPORT_COLUMNS)
+      .modify((qb: any) => this.applyFilters(qb, safeFilters, search));
+
+    if (sortBy === 'statusaktif') {
+      query.orderBy('vjs.text', 'asc');
+    } else if (sortBy === 'statusbank') {
+      query.orderBy('vjs.statusbank_text', sortDirection);
+    } else if (sortBy === 'statusdefault') {
+      query.orderBy('vjs.statusdefault_text', sortDirection);
+    } else if (sortBy === 'statuslangsungcair') {
+      query.orderBy('vjs.statuslangsungcair_text', sortDirection);
+    } else {
+      query.orderBy(`vjs.${sortBy}`, sortDirection);
+    }
+
+    return query;
+  }
+
+  async countExportRows(
+    { search, filters }: Pick<FindAllParams, 'search' | 'filters'>,
+    db: any,
+  ): Promise<number> {
+    const result = await db(`${this.tableName} as vjs`)
+      .count('vjs.id as total')
+      .modify((qb: any) => this.applyFilters(qb, filters || {}, search))
+      .first();
+
+    return Number(result?.total ?? 0);
+  }
+
+  async loadReportData(
+    params: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    { username, judullaporan }: { username: string; judullaporan?: string },
+    db: any,
+  ) {
+    const rows = await this.buildExportQuery(params, db);
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const tglcetak =
+      `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
+      `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    return rows.map((row: any) => ({
+      ...row,
+      judullaporan: judullaporan ?? 'Laporan Jenis Seal',
+      usercetak: username,
+      tglcetak,
+      judul: 'PT.TRANSPORINDO AGUNG SEJAHTERA',
+    }));
+  }
+
+  readonly exportSheet = {
+    sheetName: 'Data Export',
+    titleLines: [
+      'PT. TRANSPORINDO AGUNG SEJAHTERA',
+      'LAPORAN JENIS SEAL',
+      'Data Export',
+    ],
+    headers: [
+      'NO.',
+      'NAMA',
+      'KETERANGAN',
+      'STATUS AKTIF',
+    ],
+    columnWidths: [
+      5, 25, 50, 15,
+    ],
+    columnFormats: [
+      null, // NO.
+      null, // NAMA
+      { wrapText: true }, // KETERANGAN
+      { align: 'center' as const }, // STATUS AKTIF
+    ],
+    mapRow: (row: any, rowNumber: number) => [
+      rowNumber,
+      row.nama,
+      row.keterangan,
+      row.text,
+    ],
+  };
 
   async exportToExcel(data: any[]) {
     const workbook = new Workbook();
