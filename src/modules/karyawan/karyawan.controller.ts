@@ -3,7 +3,7 @@ import {
   Get,
   Post,
   Body,
-  Patch,
+  Put,
   Param,
   Delete,
   UseGuards,
@@ -12,40 +12,55 @@ import {
   HttpStatus,
   UsePipes,
   Query,
-  InternalServerErrorException,
   NotFoundException,
+  InternalServerErrorException,
+  ServiceUnavailableException,
   Res,
-  Put,
 } from '@nestjs/common';
 import { KaryawanService } from './karyawan.service';
 import {
   CreateKaryawanDto,
-  createKaryawanSchema,
-  UpdateKaryawanDto,
-  updateKaryawanSchema,
+  CreateKaryawanSchema,
 } from './dto/create-karyawan.dto';
-import { AuthGuard } from '../auth/auth.guard';
+import {
+  UpdateKaryawanDto,
+  UpdateKaryawanSchema,
+} from './dto/update-karyawan.dto';
 import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
-import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
-import { dbMssql } from 'src/common/utils/db';
 import {
   FindAllDto,
   FindAllParams,
   FindAllSchema,
 } from 'src/common/interfaces/all.interface';
+import { dbHr, dbMssql } from 'src/common/utils/db';
+import { AuthGuard } from '../auth/auth.guard';
+import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
 import { Response } from 'express';
 import * as fs from 'fs';
-
+import { ExportJobService } from 'src/common/report/export-job.service';
+import { ReportJobService } from 'src/common/report/report-job.service';
+import {
+  ExportKaryawanDto,
+  ExportKaryawanSchema,
+} from './dto/export-karyawan.dto';
+import {
+  ReportKaryawanDto,
+  ReportKaryawanSchema,
+} from './dto/report-karyawan.dto';
 @Controller('karyawan')
 export class KaryawanController {
-  constructor(private readonly karyawanService: KaryawanService) {}
+  constructor(
+    private readonly karyawanService: KaryawanService,
+    private readonly exportJobService: ExportJobService,
+    private readonly reportJobService: ReportJobService,
+  ) {}
 
   @UseGuards(AuthGuard)
   @Post()
   //@KARYAWAN
   async create(
     @Body(
-      new ZodValidationPipe(createKaryawanSchema),
+      new ZodValidationPipe(CreateKaryawanSchema),
       KeyboardOnlyValidationPipe,
     )
     data: CreateKaryawanDto,
@@ -54,21 +69,22 @@ export class KaryawanController {
     const trx = await dbMssql.transaction();
     try {
       data.modifiedby = req.user?.user?.username || 'unknown';
+
       const result = await this.karyawanService.create(data, trx);
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
-      console.error('Error while creating type karyawan in controller', error);
+      console.error('Error while creating karyawan in controller', error);
+
       if (error instanceof HttpException) {
-        throw error; // If it's already a HttpException, rethrow it
+        throw error;
       }
 
-      // Generic error handling, if something unexpected happens
       throw new HttpException(
         {
           statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: 'Failed to create type karyawan',
+          message: 'Failed to create karyawan',
         },
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
@@ -86,10 +102,12 @@ export class KaryawanController {
       sortBy: sortBy || 'nama',
       sortDirection: sortDirection || 'asc',
     };
+
     const pagination = {
       page: page || 1,
       limit: limit === 0 || !limit ? undefined : limit,
     };
+
     const params: FindAllParams = {
       search,
       filters,
@@ -97,24 +115,47 @@ export class KaryawanController {
       sort: sortParams as { sortBy: string; sortDirection: 'asc' | 'desc' },
       isLookUp: isLookUp === 'true',
     };
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.karyawanService.findAll(params, trx);
-      trx.commit();
-      return result;
-    } catch (error) {
-      trx.rollback();
-      console.error('Error fetching all karyawan:', error);
-      throw new InternalServerErrorException('Failed to fetch karyawan');
+    // Endpoint baca: TANPA transaksi. Transaksi menahan satu koneksi pool
+    // selama seluruh request; dengan pool max 30 dan grid yang menembak banyak
+    // lookup sekaligus, pool habis dan semua request lain kena
+    // 'Timeout acquiring a connection'. dbMssql melepas koneksi per query.
+    return this.karyawanService.findAll(params, dbMssql);
+  }
+
+  @Get('lookup-hr')
+  //@KARYAWAN
+  @UsePipes(new ZodValidationPipe(FindAllSchema))
+  async findAllLookupHr(@Query() query: FindAllDto) {
+    // Tanpa ini tedious melempar TypeError yang berujung 500 tanpa penjelasan.
+    if (!process.env.SSMS_SERVER_HR) {
+      throw new ServiceUnavailableException(
+        'KONEKSI DATABASE HR BELUM DIATUR (SSMS_SERVER_HR DI .env).',
+      );
     }
+    const { search, page, limit, sortBy, sortDirection, isLookUp, ...filters } =
+      query;
+
+    return this.karyawanService.findAllLookupHr(
+      {
+        search,
+        filters,
+        pagination: { page: page || 1, limit: limit || 0 },
+        sort: {
+          sortBy: sortBy || 'nama',
+          sortDirection: sortDirection === 'desc' ? 'desc' : 'asc',
+        },
+        isLookUp: isLookUp === 'true',
+      },
+      dbHr,
+    );
   }
 
   @UseGuards(AuthGuard)
-  @Put(':id')
+  @Put('update/:id')
   //@KARYAWAN
   async update(
-    @Param('id') dataId: string,
-    @Body(new ZodValidationPipe(updateKaryawanSchema))
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateKaryawanSchema))
     data: UpdateKaryawanDto,
     @Req() req,
   ) {
@@ -122,34 +163,44 @@ export class KaryawanController {
     try {
       data.modifiedby = req.user?.user?.username || 'unknown';
 
-      // JANGAN `+dataId`: id karyawan itu uuid string, unary + membuatnya NaN
-      // sehingga `.where('id', NaN)` tak menemukan baris → "not found" → 500
-      const result = await this.karyawanService.update(dataId, data, trx);
+      const result = await this.karyawanService.update(id, data, trx);
 
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
       console.error('Error updating karyawan in controller:', error);
-      // Ensure any other errors get caught and returned
-      if (error instanceof HttpException) {
-        throw error; // If it's already a HttpException, rethrow it
+
+      if (error instanceof HttpException) throw error;
+
+      const lockTimeout =
+        error?.number === 1222 ||
+        error?.originalError?.info?.number === 1222 ||
+        /lock request time out/i.test(error?.message ?? '');
+
+      if (lockTimeout) {
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.CONFLICT,
+            message: 'Data sedang diproses transaksi lain, silakan coba lagi.',
+          },
+          HttpStatus.CONFLICT,
+        );
       }
 
-      // Generic error handling, if something unexpected happens
       throw new HttpException(
         {
           statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: 'Failed to update karyawan',
+          message: 'Failed to Update karyawan',
         },
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
     }
   }
-
   @UseGuards(AuthGuard)
   @Delete(':id')
-  //@karyawan
+
+  //@KARYAWAN
   async delete(@Param('id') id: string, @Req() req) {
     const trx = await dbMssql.transaction();
     try {
@@ -169,14 +220,77 @@ export class KaryawanController {
       await trx.rollback();
       console.error('Error deleting karyawan in controller:', error);
 
-      // termasuk BadRequestException "karyawan masih dipakai" dari service —
-      // tanpa ini pesannya tertelan jadi 500 generik
       if (error instanceof HttpException) {
         throw error;
       }
 
       throw new InternalServerErrorException('Failed to delete karyawan');
     }
+  }
+
+  /** Cetak LaporanKaryawan.mrt di background; PDF diambil di GET /report/download/:jobId. */
+  @UseGuards(AuthGuard)
+  @Post('report')
+  //@KARYAWAN
+  async report(
+    @Body(new ZodValidationPipe(ReportKaryawanSchema))
+    body: ReportKaryawanDto,
+    @Req() req,
+  ) {
+    const { mrtName, search, filters, sortBy, sortDirection, judullaporan } =
+      body;
+    const username = req.user?.user?.username ?? 'unknown';
+
+    return this.reportJobService.start({
+      mrtName,
+      // Tanpa transaksi: pembacaan murni, dan job render bisa lama.
+      loadData: () =>
+        this.karyawanService.loadReportData(
+          {
+            search,
+            filters: (filters ?? {}) as Record<string, string | number>,
+            sort: {
+              sortBy: sortBy || 'nama',
+              sortDirection: sortDirection || 'asc',
+            },
+          },
+          { username, judullaporan },
+          dbMssql,
+        ),
+    });
+  }
+
+  @UseGuards(AuthGuard)
+  @Post('export')
+  async exportBackground(
+    @Body(new ZodValidationPipe(ExportKaryawanSchema))
+    body: ExportKaryawanDto,
+  ) {
+    const { search, filters, sortBy, sortDirection } = body;
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp =
+      `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+      `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+    const queryParams = {
+      search,
+      filters: (filters ?? {}) as Record<string, string | number>,
+      sort: {
+        sortBy: sortBy || 'nama',
+        sortDirection: (sortDirection || 'asc') as 'asc' | 'desc',
+      },
+    };
+
+    return this.exportJobService.start({
+      filename: `laporan_karyawan_${stamp}.xlsx`,
+      countRows: () =>
+        this.karyawanService.countExportRows(queryParams, dbMssql),
+      streamRows: () =>
+        this.karyawanService.buildExportQuery(queryParams, dbMssql).stream(),
+      sheet: this.karyawanService.exportSheet,
+    });
   }
 
   @Get('/export')
@@ -205,48 +319,6 @@ export class KaryawanController {
     } catch (error) {
       console.error('Error exporting to Excel:', error);
       res.status(500).send('Failed to export file');
-    }
-  }
-
-  @Get(':id')
-  async findOne(@Param('id') id: string) {
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.karyawanService.getById(id, trx);
-      if (!result) {
-        throw new Error('Data not found');
-      }
-
-      await trx.commit();
-      return result;
-    } catch (error) {
-      console.error('Error fetching data by id:', error);
-
-      await trx.rollback();
-      throw new Error('Failed to fetch data by id');
-    }
-  }
-
-  @Post('check-validation')
-  @UseGuards(AuthGuard)
-  async checkValidasi(@Body() body: { aksi: string; value: any }, @Req() req) {
-    const { aksi, value } = body;
-    const trx = await dbMssql.transaction();
-    const editedby = req.user?.user?.username;
-
-    try {
-      const forceEdit = await this.karyawanService.checkValidasi(
-        aksi,
-        value,
-        editedby,
-        trx,
-      );
-      trx.commit();
-      return forceEdit;
-    } catch (error) {
-      trx.rollback();
-      console.error('Error checking validation:', error);
-      throw new InternalServerErrorException('Failed to check validation');
     }
   }
 }
