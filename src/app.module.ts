@@ -143,6 +143,7 @@ import { EstimasiBiayaDetailInvoiceModule } from './modules/estimasi-biaya-detai
 import { BiayaHeaderModule } from './modules/biaya-header/biaya-header.module';
 import { BiayaMuatanDetailModule } from './modules/biaya-muatan-detail/biaya-muatan-detail.module';
 import { AsuransiModule } from './modules/asuransi/asuransi.module';
+import { TarifbiayaemklModule } from './modules/tarifbiayaemkl/tarifbiayaemkl.module';
 
 @Module({
   imports: [
@@ -283,6 +284,7 @@ import { AsuransiModule } from './modules/asuransi/asuransi.module';
     BiayaHeaderModule,
     BiayaMuatanDetailModule,
     AsuransiModule,
+    TarifbiayaemklModule,
   ],
   controllers: [],
   providers: [

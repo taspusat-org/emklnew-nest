@@ -1,999 +1,981 @@
-import * as fs from 'fs';
-import * as path from 'path';
-import { Column, Workbook } from 'exceljs';
-import { LocksService } from 'src/modules/locks/locks.service';
-import { GlobalService } from 'src/modules/global/global.service';
-import { RedisService } from 'src/common/redis/redis.service';
-import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import {
-  withUuidV7,
-  formatDateToSQL,
-  UtilsService,
-  calculateItemIndex,
-  getFetchedPages,
-} from 'src/utils/utils.service';
-import { RunningNumberService } from 'src/modules/running-number/running-number.service';
-import {
+  BadRequestException,
+  ConflictException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
-  HttpException,
 } from '@nestjs/common';
-import { PanjarmuatandetailService } from 'src/modules/panjarmuatandetail/panjarmuatandetail.service';
+import { Knex } from 'knex';
+import { FindAllParams } from 'src/common/interfaces/all.interface';
+import { LogtrailService } from 'src/common/logtrail/logtrail.service';
+import {
+  EXCEL_FORMAT,
+  ExportSheetDefinition,
+} from 'src/common/report/export-job.service';
+import { LocksService } from 'src/modules/locks/locks.service';
+import {
+  PanjarDetailPayload,
+  PanjarDetailRow,
+  PanjarmuatandetailService,
+} from 'src/modules/panjarmuatandetail/panjarmuatandetail.service';
+import { RunningNumberService } from 'src/modules/running-number/running-number.service';
+import {
+  calculateItemIndex,
+  formatDateToSQL,
+  getFetchedPages,
+  UtilsService,
+  uuidV7,
+} from 'src/utils/utils.service';
+import { CreatePanjarHeaderDto } from './dto/create-panjarheader.dto';
+import { UpdatePanjarHeaderDto } from './dto/update-panjarheader.dto';
+
+type Filters = Record<string, string | number | null | undefined>;
+type QueryParams = Pick<FindAllParams, 'search' | 'filters' | 'sort'>;
+
+/** Konteks grid yang ikut terkirim di body create/update ({...values, ...filters}). */
+interface GridContext {
+  search?: string;
+  filters?: Filters;
+  sortBy?: string;
+  sortDirection?: string;
+  limit?: number;
+}
+
+/** Satu baris grid header. Tanggal berupa teks, angka berupa teks numeric pg. */
+export interface PanjarHeaderRow {
+  id: string;
+  nobukti: string;
+  tglbukti: string | null;
+  jenisorder_id: string | null;
+  jenisorder_nama: string | null;
+  biayaemkl_id: string | null;
+  biayaemkl_nama: string | null;
+  keterangan: string | null;
+  total: string;
+  modifiedby: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface PanjarHeaderExportRow {
+  nobukti: string;
+  tglbukti: string | null;
+  jenisorder_nama: string | null;
+  biayaemkl_nama: string | null;
+  keterangan: string | null;
+  total: string | null;
+  modifiedby: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface PanjarHeaderListResult {
+  data: PanjarHeaderRow[];
+  type: 'json' | 'local';
+  total: number;
+  pagination: {
+    currentPage: number;
+    totalPages: number;
+    totalItems: number;
+    itemsPerPage: number;
+  };
+}
+
+interface GridWindow {
+  itemIndex: number;
+  pageNumber: number;
+  fetchedPages: number[];
+  pagedData: Record<number, PanjarHeaderRow[]>;
+}
+
+/** Kolom header yang diedit form (selain id/nobukti/statusformat/created_at). */
+interface HeaderData {
+  tglbukti: string | null; // YYYY-MM-DD
+  jenisorder_id: string;
+  biayaemkl_id: string;
+  keterangan: string;
+  modifiedby: string;
+}
+
+export interface CheckValidasiResult {
+  status: 'success' | 'failed';
+  message: string;
+}
+
+/** Grup/subgrup parameter format nomor bukti (running number). */
+const NOMOR_GRP = 'NOMOR PANJAR BIAYA';
+const NOMOR_SUBGRP = 'NOMOR PANJAR BIAYA';
+
+/** Lama kunci edit, sama dengan LocksService.forceEdit (5 menit). */
+const LOCK_MINUTES = 5;
+
+const DEFAULT_SORT = 'nobukti';
+
+/**
+ * FK tabel panjarheader -> field form yang nilainya tidak ditemukan. Di DB
+ * pengembangan setiap FK ada dua kali (versi `FK_…` NOT VALID dan `fk_…`),
+ * jadi nama constraint dicocokkan dalam huruf kecil.
+ */
+const FK_FIELD: Readonly<Record<string, { path: string; message: string }>> = {
+  fk_panjarheader_jenisorder_id_jenisorderan: {
+    path: 'jenisorder_id',
+    message: 'JENIS ORDER YANG DIPILIH TIDAK DITEMUKAN',
+  },
+  fk_panjarheader_biayaemkl_id_biayaemkl: {
+    path: 'biayaemkl_id',
+    message: 'BIAYA EMKL YANG DIPILIH TIDAK DITEMUKAN',
+  },
+};
 
 @Injectable()
 export class PanjarheaderService {
   private readonly logger = new Logger(PanjarheaderService.name);
-  private readonly tableName: string = 'panjarheader';
-  // Baca lewat view, tulis lewat tabel base (lihat create-vpanjar-pg.sql).
-  private readonly viewName: string = 'vpanjarheader';
-  private readonly detailViewName: string = 'vpanjarmuatandetail';
+  private readonly tableName = 'panjarheader';
+  private readonly viewName = 'vpanjarheader';
 
-  // Kolom teks manusiawi — HANYA ini yang boleh di-uppercase. Kode lama
-  // meng-uppercase SEMUA field string, termasuk jenisorder_id, biayaemkl_id,
-  // statusformat, dan id — semuanya UUID bertipe text alias case-sensitive.
-  // Meng-uppercase-nya menulis id yang tidak ada sehingga lookup tampil kosong
-  // tanpa satu pun error (lihat catatan yang sama di pengeluaranheader).
-  private readonly uppercaseFields = ['keterangan'];
+  private readonly TEXT_COLUMNS: readonly string[] = [
+    'nobukti',
+    'jenisorder_nama',
+    'biayaemkl_nama',
+    'keterangan',
+    'modifiedby',
+  ];
+  /** Kolom tanggal (timestamptz bernilai tengah malam), tampil 'DD-MM-YYYY'. */
+  private readonly DATE_COLUMNS: readonly string[] = ['tglbukti'];
+  private readonly DATETIME_COLUMNS: readonly string[] = [
+    'created_at',
+    'updated_at',
+  ];
+  /** Kolom numeric: dicari sebagai teks angka tanpa pemisah ribuan. */
+  private readonly NUMERIC_COLUMNS: readonly string[] = ['total'];
+  /** Key filter kolom yang diterima dari grid. Key lain diabaikan (bukan 500). */
+  private readonly FILTER_COLUMNS: readonly string[] = [
+    ...this.TEXT_COLUMNS,
+    ...this.DATE_COLUMNS,
+    ...this.DATETIME_COLUMNS,
+    ...this.NUMERIC_COLUMNS,
+  ];
+  /** sortBy berupa id diurutkan menurut namanya. */
+  private readonly SORT_ALIAS: Readonly<Record<string, string>> = {
+    jenisorder_id: 'jenisorder_nama',
+    biayaemkl_id: 'biayaemkl_nama',
+  };
+  private readonly SORTABLE: ReadonlySet<string> = new Set(this.FILTER_COLUMNS);
 
   constructor(
-    // Inject wrapper RedisService (BUKAN raw 'REDIS_CLIENT'). Token REDIS_CLIENT
-    // memberi instance ioredis mentah dengan enableOfflineQueue:false → saat
-    // Redis mati, redisService.set() melempar "Stream isn't writeable" dan
-    // menggagalkan create/update (500). Wrapper RedisService membungkus set/get
-    // dengan try/catch sehingga cache bersifat best-effort (lanjut tanpa cache).
-    private readonly redisService: RedisService,
     private readonly utilsService: UtilsService,
     private readonly locksService: LocksService,
-    private readonly globalService: GlobalService,
     private readonly logTrailService: LogtrailService,
     private readonly runningNumberService: RunningNumberService,
     private readonly panjarmuatandetailService: PanjarmuatandetailService,
   ) {}
 
-  // ─── Session context ───────────────────────────────────────────────────────
-
-  private async setSessionContext(
-    trx: any,
-    filters: Record<string, any> | undefined,
-    { withJenisOrder = true }: { withJenisOrder?: boolean } = {},
-  ): Promise<void> {
-    // Tiap batas berdiri SENDIRI. Versi sebelumnya baru mengisi GUC kalau
-    // tglDari DAN tglSampai dua-duanya ada, sehingga periode separuh terbuka
-    // diam-diam berubah jadi "tanpa filter" — di tabel besar itu berarti grid
-    // menghitung dan menyortir seluruh tabel. Sisi view-nya diperbaiki bersamaan
-    // di create-vpanjar-pg.sql.
-    const tglDari = filters?.tglDari
-      ? String(formatDateToSQL(String(filters.tglDari)))
-      : '';
-    const tglSampai = filters?.tglSampai
-      ? String(formatDateToSQL(String(filters.tglSampai)))
-      : '';
-
-    await trx.raw(
-      `SELECT set_config('tas.panjar_tgldari', ?, true),
-              set_config('tas.panjar_tglsampai', ?, true)`,
-      [tglDari, tglSampai],
-    );
-
-    const jenisOrderId = withJenisOrder
-      ? await this.resolveJenisOrderId(trx, filters?.jenisOrderan)
-      : '';
-
-    await trx.raw(`SELECT set_config('tas.panjar_jenisorder_id', ?, true)`, [
-      jenisOrderId,
-    ]);
+  /**
+   * Sumber data grid/report/export: view `vpanjarheader` (panjarheader + nama
+   * jenis order & biaya EMKL + `total` = SUM nominal detail), migration
+   * `20261205000003_create_vpanjar.ts`. Dialiaskan `u`. Tulis tetap ke tabel.
+   */
+  private source(): string {
+    return `${this.viewName} as u`;
   }
 
-  private async resolveJenisOrderId(trx: any, raw: any): Promise<string> {
-    const value = String(raw ?? '').trim();
-    if (value && value !== 'null' && value !== 'undefined') return value;
-
-    const muatan = await trx('jenisorder')
-      .select('id')
-      .where('nama', 'MUATAN')
-      .first();
-
-    return muatan?.id ? String(muatan.id) : '';
-  }
-
-  // ─── Query dasar ───────────────────────────────────────────────────────────
-
-  private baseQuery(trx: any) {
-    return trx(`${this.viewName} as u`);
-  }
-
-  private selectColumns(trx: any) {
+  private rowColumns(db: Knex): (string | Knex.Raw)[] {
     return [
       'u.id',
       'u.nobukti',
-      trx.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
+      db.raw("to_char(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
       'u.jenisorder_id',
-      'u.biayaemkl_id',
-      'u.keterangan',
-      'u.modifiedby',
-      trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-      trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
       'u.jenisorder_nama',
+      'u.biayaemkl_id',
       'u.biayaemkl_nama',
+      'u.keterangan',
+      'u.total',
+      'u.modifiedby',
+      db.raw("to_char(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+      db.raw("to_char(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
     ];
   }
 
+  private exportColumns(db: Knex): (string | Knex.Raw)[] {
+    return [
+      'u.nobukti',
+      db.raw("to_char(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
+      'u.jenisorder_nama',
+      'u.biayaemkl_nama',
+      'u.keterangan',
+      'u.total',
+      'u.modifiedby',
+      db.raw("to_char(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+      db.raw("to_char(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+    ];
+  }
+
+  private findRow(id: string, db: Knex): Promise<PanjarHeaderRow | undefined> {
+    return db
+      .from(this.source())
+      .select(this.rowColumns(db))
+      .where('u.id', id)
+      .first();
+  }
+
+  /**
+   * Periode grid (FilterGrid): `tglDari` / `tglSampai` berformat DD-MM-YYYY,
+   * masing-masing berdiri sendiri. Rentang setengah terbuka [dari, sampai+1)
+   * supaya index tglbukti terpakai dan jam (bila ada) tidak terpotong.
+   * Tanggal tidak valid diabaikan.
+   */
+  private applyPeriode(qb: Knex.QueryBuilder, filters: Filters = {}): void {
+    const dari = formatDateToSQL(String(filters?.tglDari ?? ''));
+    const sampai = formatDateToSQL(String(filters?.tglSampai ?? ''));
+    if (dari) qb.andWhereRaw('u.tglbukti >= ?::date', [dari]);
+    if (sampai) qb.andWhereRaw('u.tglbukti < ?::date + 1', [sampai]);
+  }
+
+  /** Satu kondisi pencarian/filter untuk `key` (sudah lolos whitelist). */
+  private matchColumn(
+    qb: Knex.QueryBuilder,
+    key: string,
+    value: string,
+    mode: 'and' | 'or',
+  ): void {
+    const where = mode === 'and' ? 'andWhereRaw' : 'orWhereRaw';
+    if (this.DATE_COLUMNS.includes(key)) {
+      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [key, `%${value}%`]);
+    } else if (this.DATETIME_COLUMNS.includes(key)) {
+      qb[where]("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
+        key,
+        `%${value}%`,
+      ]);
+    } else if (this.NUMERIC_COLUMNS.includes(key)) {
+      const digits = value.replace(/,/g, '');
+      if (!digits) return;
+      qb[where]('u.??::text ilike ?', [key, `%${digits}%`]);
+    } else {
+      qb[where]('u.?? ilike ?', [key, `%${value}%`]);
+    }
+  }
+
   private applyFilters(
-    qb: any,
-    filters: Record<string, any> | undefined,
+    qb: Knex.QueryBuilder,
+    filters: Filters = {},
     search?: string,
   ): void {
-    // tglDari/tglSampai/jenisOrderan sudah jadi predikat di dalam view lewat
-    // session context — kalau ikut di-AND-kan di sini, nilainya (mis.
-    // '01-12-2025') akan dicocokkan ke kolom bernama sama yang tidak ada.
-    const excludeSearchKeys = ['tglDari', 'tglSampai', 'jenisOrderan'];
+    this.applyPeriode(qb, filters);
 
-    const searchFields = Object.keys(filters || {}).filter(
-      (k) => !excludeSearchKeys.includes(k),
+    const keys = Object.keys(filters ?? {}).filter((k) =>
+      this.FILTER_COLUMNS.includes(k),
     );
+    const term = String(search ?? '').trim();
 
-    if (search && searchFields.length > 0) {
-      const sanitized = String(search).trim();
-      qb.where((inner: any) => {
-        searchFields.forEach((field) => {
-          if (field === 'tglbukti') {
-            inner.orWhereRaw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') ilike ?", [
-              `%${sanitized}%`,
-            ]);
-          } else if (field === 'created_at' || field === 'updated_at') {
-            inner.orWhereRaw(
-              `TO_CHAR(u.${field}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`,
-              [`%${sanitized}%`],
-            );
-          } else if (field === 'jenisorder_text') {
-            inner.orWhere('u.jenisorder_nama', 'ilike', `%${sanitized}%`);
-          } else if (field === 'biayaemkl_text') {
-            inner.orWhere('u.biayaemkl_nama', 'ilike', `%${sanitized}%`);
-          } else {
-            inner.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
-          }
-        });
+    if (term && keys.length > 0) {
+      // Callback grup memakai `group`, bukan `qb`: statement yang ditambahkan
+      // ke qb dari dalam callback tidak ikut ter-compile.
+      qb.where((group) => {
+        keys.forEach((key) => this.matchColumn(group, key, term, 'or'));
       });
     }
 
-    Object.entries(filters || {}).forEach(([key, rawValue]) => {
-      if (excludeSearchKeys.includes(key)) return;
-      if (rawValue === null || rawValue === undefined || rawValue === '')
-        return;
-
-      const value = String(rawValue);
-      if (key === 'tglbukti') {
-        qb.andWhereRaw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') ilike ?", [
-          `%${value}%`,
-        ]);
-      } else if (key === 'created_at' || key === 'updated_at') {
-        qb.andWhereRaw(`TO_CHAR(u.${key}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`, [
-          `%${value}%`,
-        ]);
-      } else if (key === 'jenisorder_text') {
-        qb.andWhere('u.jenisorder_nama', 'ilike', `%${value}%`);
-      } else if (key === 'biayaemkl_text') {
-        qb.andWhere('u.biayaemkl_nama', 'ilike', `%${value}%`);
-      } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${value}%`);
-      }
+    keys.forEach((key) => {
+      const raw = filters?.[key];
+      if (raw === null || raw === undefined || raw === '') return;
+      this.matchColumn(qb, key, String(raw).trim(), 'and');
     });
   }
 
-  private resolvePositionOrder(
-    sortBy: string,
-    sortDirection: string,
-  ): { orderCol: string; dir: 'asc' | 'desc' } {
-    const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
-    switch (sortBy) {
-      case 'jenisorder_text':
-      case 'jenisorder_nama':
-        return { orderCol: 'u.jenisorder_nama', dir };
-      case 'biayaemkl_text':
-      case 'biayaemkl_nama':
-        return { orderCol: 'u.biayaemkl_nama', dir };
-      default:
-        return { orderCol: `u.${sortBy}`, dir };
+  private resolveOrder(
+    sortBy?: string,
+    sortDirection?: string,
+  ): { col: string; dir: 'asc' | 'desc' } {
+    const dir = String(sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const key = sortBy ?? DEFAULT_SORT;
+    const mapped = this.SORT_ALIAS[key] ?? key;
+    return { col: this.SORTABLE.has(mapped) ? mapped : DEFAULT_SORT, dir };
+  }
+
+  /** id sebagai pengurut kedua: OFFSET di PG tidak stabil bila kolom sort tidak unik. */
+  private applyOrder(
+    qb: Knex.QueryBuilder,
+    sortBy?: string,
+    sortDirection?: string,
+  ): void {
+    const { col, dir } = this.resolveOrder(sortBy, sortDirection);
+    qb.orderBy(`u.${col}`, dir).orderBy('u.id', dir);
+  }
+
+  /** Nilai header yang disimpan; DTO sudah memvalidasi, pipe tidak mentransformasi. */
+  private toHeaderData(dto: CreatePanjarHeaderDto): HeaderData {
+    return {
+      tglbukti: formatDateToSQL(dto.tglbukti),
+      // id referensi disimpan apa adanya (uuid text, case-sensitive).
+      jenisorder_id: String(dto.jenisorder_id).trim(),
+      biayaemkl_id: String(dto.biayaemkl_id).trim(),
+      keterangan: String(dto.keterangan).trim().toUpperCase(),
+      modifiedby: dto.modifiedby ?? '',
+    };
+  }
+
+  private toDetailPayload(
+    dto: CreatePanjarHeaderDto,
+    nobukti: string,
+    modifiedby: string,
+  ): PanjarDetailPayload[] {
+    return (dto.details ?? []).map((row) => ({
+      id: row.id,
+      nobukti,
+      orderanmuatan_nobukti: row.orderanmuatan_nobukti,
+      estimasi: row.estimasi,
+      nominal: row.nominal,
+      keterangan: row.keterangan ?? null,
+      modifiedby,
+    }));
+  }
+
+  /** Jenis order & biaya EMKL harus ada; error ditempel di field-nya. */
+  private async assertReferensiAda(
+    data: HeaderData,
+    trx: Knex.Transaction,
+  ): Promise<void> {
+    const issues: { path: string[]; message: string }[] = [];
+    if (
+      !(await trx('jenisorder').where('id', data.jenisorder_id).first('id'))
+    ) {
+      issues.push({
+        path: ['jenisorder_id'],
+        message: FK_FIELD.fk_panjarheader_jenisorder_id_jenisorderan.message,
+      });
+    }
+    if (!(await trx('biayaemkl').where('id', data.biayaemkl_id).first('id'))) {
+      issues.push({
+        path: ['biayaemkl_id'],
+        message: FK_FIELD.fk_panjarheader_biayaemkl_id_biayaemkl.message,
+      });
+    }
+    if (issues.length) throw new BadRequestException(issues);
+  }
+
+  /** Parameter format nomor bukti; hasil .first() selalu dicek. */
+  private async getFormatNomor(
+    trx: Knex.Transaction,
+  ): Promise<{ id: string; grp: string; subgrp: string }> {
+    const format = await trx('parameter')
+      .select('id', 'grp', 'subgrp')
+      .where({ grp: NOMOR_GRP, subgrp: NOMOR_SUBGRP })
+      .first();
+    if (!format) {
+      throw new InternalServerErrorException(
+        `PARAMETER ${NOMOR_GRP} TIDAK DITEMUKAN. HUBUNGI ADMIN.`,
+      );
+    }
+    return {
+      id: String(format.id),
+      grp: String(format.grp),
+      subgrp: String(format.subgrp),
+    };
+  }
+
+  // ─── Lock edit ─────────────────────────────────────────────────────────────
+
+  /** Kunci edit milik pengguna LAIN yang belum kedaluwarsa (5 menit). */
+  private activeLockByOther(
+    id: string,
+    username: string,
+    db: Knex,
+  ): Promise<{ editing_by: string } | undefined> {
+    // Kedaluwarsa dihitung di DB (editing_at timestamptz vs now()), bebas
+    // dari zona waktu server aplikasi.
+    return db('locks')
+      .select('editing_by')
+      .where({ table: this.tableName, tableid: id })
+      .whereNot('editing_by', username)
+      .whereRaw(`editing_at > now() - interval '${LOCK_MINUTES} minutes'`)
+      .first();
+  }
+
+  private async assertTidakDikunci(
+    id: string,
+    username: string,
+    db: Knex,
+  ): Promise<void> {
+    const lock = await this.activeLockByOther(id, username, db);
+    if (lock) {
+      throw new ConflictException(
+        `DATA SEDANG DIEDIT OLEH ${String(lock.editing_by).toUpperCase()}. ` +
+          `COBA LAGI DALAM ${LOCK_MINUTES} MENIT.`,
+      );
     }
   }
 
-  private async resolvePosition(
-    trx: any,
+  /**
+   * Validasi sebelum EDIT/DELETE dibuka di frontend.
+   * - EDIT  : ambil kunci edit (LocksService.forceEdit, 5 menit).
+   * - DELETE: tolak bila sedang dikunci pengguna lain.
+   */
+  async checkValidasi(
+    aksi: string,
     id: string,
-    filters: Record<string, any> | undefined,
-    search: string | undefined,
-    sortBy: string,
-    sortDirection: string,
-  ): Promise<number> {
-    const { orderCol, dir } = this.resolvePositionOrder(sortBy, sortDirection);
+    username: string,
+    trx: Knex.Transaction,
+  ): Promise<CheckValidasiResult> {
+    try {
+      const exists = await trx(this.tableName).where('id', id).first('id');
+      if (!exists) {
+        return { status: 'failed', message: 'DATA PANJAR TIDAK DITEMUKAN.' };
+      }
 
-    const existingData = await this.baseQuery(trx)
-      .select({ posval: orderCol })
-      .where('u.id', id)
-      .modify((qb: any) => this.applyFilters(qb, filters, search))
-      .first();
+      if (aksi === 'EDIT') {
+        // locks.tableid bertipe text; signature LocksService lama memakai number.
+        const result = await this.locksService.forceEdit(
+          this.tableName,
+          id as unknown as number,
+          username,
+          trx,
+        );
+        return {
+          status: result?.status === 'success' ? 'success' : 'failed',
+          message: String(result?.message ?? ''),
+        };
+      }
 
-    // Baris tidak lolos filter aktif (mis. habis diedit jadi tidak cocok) ->
-    // jatuhkan fokus ke baris pertama daripada menghitung posisi yang salah.
-    if (!existingData || existingData.posval === null) return 1;
+      if (aksi === 'DELETE') {
+        const lock = await this.activeLockByOther(id, username, trx);
+        return lock
+          ? {
+              status: 'failed',
+              message: `DATA SEDANG DIEDIT OLEH ${String(lock.editing_by).toUpperCase()}.`,
+            }
+          : { status: 'success', message: 'Data aman untuk dihapus.' };
+      }
 
-    const resultposition = await this.baseQuery(trx)
-      .count('* as posisi')
-      .where(orderCol, dir === 'desc' ? '>=' : '<=', existingData.posval)
-      .modify((qb: any) => this.applyFilters(qb, filters, search))
-      .first();
-
-    const posisi = Number(resultposition?.posisi ?? 0);
-    return posisi > 0 ? posisi : 1;
+      return { status: 'failed', message: 'AKSI TIDAK DIKENAL.' };
+    } catch (error) {
+      throw this.toHttpError(error, 'GAGAL MEMERIKSA DATA PANJAR.', 'simpan');
+    }
   }
 
-  private async buildPagedResult(
-    trx: any,
-    posisi: number,
-    totalItems: number,
-    limit: number,
-    sortBy: string,
-    sortDirection: string,
-    filters: Record<string, any> | undefined,
-    search: string | undefined,
-  ) {
-    const pageNumber = Math.ceil(posisi / limit);
-    const totalPages = Math.ceil(totalItems / limit);
-    const fetchedPages = getFetchedPages(pageNumber, totalPages);
+  // ─── Error ─────────────────────────────────────────────────────────────────
 
+  /**
+   * Error PG -> HTTP. 23503 saat simpan berarti id referensi tidak ada (field
+   * ditentukan dari nama constraint); 23505 = nomor bukti kembar (race running
+   * number antar request).
+   */
+  private toHttpError(
+    error: unknown,
+    fallback: string,
+    aksi: 'simpan' | 'hapus',
+  ): HttpException {
+    if (error instanceof HttpException) return error;
+    const { code, constraint } = (error ?? {}) as {
+      code?: string;
+      constraint?: string;
+    };
+    if (code === '23505') {
+      return new ConflictException(
+        'NOMOR BUKTI SUDAH DIPAKAI TRANSAKSI LAIN. SILAKAN SIMPAN ULANG.',
+      );
+    }
+    if (code === '23503') {
+      if (aksi === 'hapus') {
+        return new ConflictException(
+          'DATA TIDAK DAPAT DIHAPUS KARENA MASIH DIGUNAKAN PADA DATA LAIN.',
+        );
+      }
+      const field = FK_FIELD[String(constraint ?? '').toLowerCase()];
+      return field
+        ? new BadRequestException([
+            { path: [field.path], message: field.message },
+          ])
+        : new BadRequestException(
+            'DATA REFERENSI YANG DIPILIH TIDAK DITEMUKAN.',
+          );
+    }
+    this.logger.error(fallback, (error as Error)?.stack);
+    return new InternalServerErrorException(fallback);
+  }
+
+  // ─── Posisi grid ───────────────────────────────────────────────────────────
+
+  /**
+   * Posisi baris `id` pada urutan & filter grid, lalu jendela 5 halaman di
+   * sekitarnya. row_number() memakai ORDER BY yang sama dengan findAll, jadi
+   * tie dan NULL diperlakukan identik tanpa kasus khusus.
+   */
+  private async buildGridWindow(
+    id: string,
+    ctx: GridContext,
+    db: Knex,
+  ): Promise<GridWindow> {
+    const limit = Number(ctx.limit) > 0 ? Number(ctx.limit) : 50;
+    const filters = ctx.filters ?? {};
+    const search = ctx.search ?? '';
+    const { col, dir } = this.resolveOrder(ctx.sortBy, ctx.sortDirection);
+
+    const totalRow = await db
+      .from(this.source())
+      .count('u.id as total')
+      .modify((qb) => this.applyFilters(qb, filters, search))
+      .first();
+    const totalItems = Number(totalRow?.total ?? 0);
+
+    // `dir` berasal dari whitelist ('asc' | 'desc'), aman diinterpolasi.
+    const ranked = db
+      .from(this.source())
+      .select(
+        'u.id',
+        db.raw(
+          `row_number() over (order by u.?? ${dir}, u.id ${dir}) as posisi`,
+          [col],
+        ),
+      )
+      .modify((qb) => this.applyFilters(qb, filters, search))
+      .as('x');
+    const rankRow: { posisi?: string | number } | undefined = await db
+      .from(ranked)
+      .select('x.posisi')
+      .where('x.id', id)
+      .first();
+    // Baris tidak lolos filter aktif (mis. tglbukti di luar periode) -> halaman 1.
+    const posisi = Number(rankRow?.posisi ?? 1);
+
+    const pageNumber = Math.max(1, Math.ceil(posisi / limit));
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+    const fetchedPages = getFetchedPages(pageNumber, totalPages);
     const startPage = fetchedPages[0];
     const endPage = fetchedPages[fetchedPages.length - 1];
-    const customOffset = (startPage - 1) * limit;
-    const totalDataNeeded = (endPage - startPage + 1) * limit;
 
     const result = await this.findAll(
       {
-        search: search || '',
-        filters: filters || {},
-        pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-        sort: { sortBy, sortDirection: sortDirection as 'asc' | 'desc' },
+        search,
+        filters: filters as Record<string, string | number>,
+        pagination: {
+          page: startPage,
+          limit: (endPage - startPage + 1) * limit,
+          customOffset: (startPage - 1) * limit,
+        },
+        sort: { sortBy: ctx.sortBy ?? DEFAULT_SORT, sortDirection: dir },
         isLookUp: false,
         useCustomOffset: true,
       },
-      trx,
+      db,
     );
-
-    const allFetchedData = result?.data ?? [];
-    const pagedData: Record<number, any[]> = {};
-    let dataIndex = 0;
-    fetchedPages.forEach((pageNum) => {
-      pagedData[pageNum] = allFetchedData.slice(dataIndex, dataIndex + limit);
-      dataIndex += limit;
+    const rows = result.data;
+    const pagedData: Record<number, PanjarHeaderRow[]> = {};
+    fetchedPages.forEach((p, i) => {
+      pagedData[p] = rows.slice(i * limit, (i + 1) * limit);
     });
-
-    const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
-
-    await this.redisService.set(
-      `${this.tableName}-page-${pageNumber}`,
-      JSON.stringify(allFetchedData),
-    );
+    const { zeroBasedIndex } = calculateItemIndex(posisi, fetchedPages, limit);
 
     return {
-      itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
+      itemIndex: Math.max(0, zeroBasedIndex),
       pageNumber,
       fetchedPages,
       pagedData,
     };
   }
 
-  private buildDetailPayload(
-    details: any[],
-    nobukti: string,
-    panjarId: string,
-    modifiedby: string,
-  ) {
-    return details.map((detail: any) => ({
-      id: detail.id || 0,
-      nobukti,
-      panjar_id: panjarId,
-      orderanmuatan_nobukti: detail.orderanmuatan_nobukti,
-      estimasi: detail.estimasi,
-      nominal: detail.nominal,
-      keterangan: detail.keterangan || '',
-      info: detail.info ?? null,
-      modifiedby,
-    }));
-  }
-
   // ─── CRUD ──────────────────────────────────────────────────────────────────
 
-  async create(data: any, trx: any) {
+  async create(
+    dto: CreatePanjarHeaderDto & GridContext,
+    trx: Knex.Transaction,
+  ): Promise<GridWindow & { newItem: PanjarHeaderRow }> {
     try {
-      const { sortBy, sortDirection, filters, search, limit } = data;
+      const data = this.toHeaderData(dto);
+      await this.assertReferensiAda(data, trx);
 
-      const sortColumn = sortBy || 'nobukti';
-      const sortDir = sortDirection || 'asc';
-      const pageLimit = Number(limit) > 0 ? Number(limit) : 10;
-
-      await this.setSessionContext(trx, filters);
-
-      const created_at = this.utilsService.getTime();
-      const updated_at = created_at;
-      const formattedTglBukti = formatDateToSQL(String(data?.tglbukti));
-
-      const getFormatPanjarHeader = await trx('parameter')
-        .select('id', 'grp', 'subgrp')
-        .where('grp', 'NOMOR PANJAR BIAYA')
-        .where('kelompok', 'PANJAR BIAYA')
-        .first();
-
-      if (!getFormatPanjarHeader) {
-        throw new NotFoundException(
-          'Parameter NOMOR PANJAR BIAYA tidak ditemukan',
-        );
-      }
-
-      const nomorBukti = await this.runningNumberService.generateRunningNumber(
+      const format = await this.getFormatNomor(trx);
+      const nobukti = await this.runningNumberService.generateRunningNumber(
         trx,
-        getFormatPanjarHeader.grp,
-        getFormatPanjarHeader.subgrp,
+        format.grp,
+        format.subgrp,
         this.tableName,
-        String(formattedTglBukti ?? ''),
+        String(data.tglbukti),
       );
 
-      const headerData: Record<string, any> = {
-        nobukti: nomorBukti,
-        tglbukti: formattedTglBukti,
-        jenisorder_id: data.jenisorder_id,
-        biayaemkl_id: data.biayaemkl_id,
-        keterangan: data.keterangan ?? null,
-        statusformat: getFormatPanjarHeader.id,
-        info: data.info ?? null,
-        modifiedby: data.modifiedby,
-        created_at,
-        updated_at,
-      };
-
-      this.uppercaseFields.forEach((field) => {
-        if (typeof headerData[field] === 'string') {
-          headerData[field] = headerData[field].toUpperCase();
-        }
+      const id = await uuidV7(trx);
+      const now = this.utilsService.getTime();
+      await trx(this.tableName).insert({
+        id,
+        nobukti,
+        ...data,
+        statusformat: format.id,
+        created_at: now,
+        updated_at: now,
       });
 
-      const insertedItems = await trx(this.tableName)
-        .insert(await withUuidV7(trx, headerData))
-        .returning('*');
-      const newItem = insertedItems[0];
+      await this.panjarmuatandetailService.create(
+        this.toDetailPayload(dto, nobukti, data.modifiedby),
+        id,
+        trx,
+      );
 
-      if (data.details && data.details.length > 0) {
-        await this.panjarmuatandetailService.create(
-          this.buildDetailPayload(
-            data.details,
-            nomorBukti,
-            newItem.id,
-            newItem.modifiedby,
-          ),
-          newItem.id,
-          trx,
-        );
-      }
+      const newItem = (await this.findRow(id, trx)) as PanjarHeaderRow;
+      const grid = await this.buildGridWindow(id, dto, trx);
 
       await this.logTrailService.create(
         {
           namatabel: this.tableName,
-          postingdari: 'ADD PANJAR HEADER',
-          idtrans: newItem.id,
-          nobuktitrans: newItem.id,
+          postingdari: 'ADD PANJAR BIAYA',
+          idtrans: id,
+          nobuktitrans: nobukti,
           aksi: 'ADD',
           datajson: JSON.stringify(newItem),
-          modifiedby: newItem.modifiedby,
+          modifiedby: data.modifiedby,
         },
         trx,
       );
-
-      // totalItems SELALU dihitung dengan filter yang sama seperti grid.
-      const totalRecords = await this.baseQuery(trx)
-        .count('* as total')
-        .modify((qb: any) => this.applyFilters(qb, filters, search))
-        .first();
-      const totalItems = Number(totalRecords?.total ?? 0);
-
-      const posisi = await this.resolvePosition(
-        trx,
-        newItem.id,
-        filters,
-        search,
-        sortColumn,
-        sortDir,
-      );
-
-      const paged = await this.buildPagedResult(
-        trx,
-        posisi,
-        totalItems,
-        pageLimit,
-        sortColumn,
-        sortDir,
-        filters,
-        search,
-      );
-
-      return { newItem, ...paged };
+      return { newItem, ...grid };
     } catch (error) {
-      console.error(
-        'Error process approval creating panjar header in service:',
-        error.message,
-      );
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new InternalServerErrorException(
-        'Error creating panjar header in service',
-      );
+      throw this.toHttpError(error, 'GAGAL MENYIMPAN DATA PANJAR.', 'simpan');
     }
   }
 
   async findAll(
-    {
-      search,
-      filters,
-      pagination,
-      sort,
-      isLookUp,
-      useCustomOffset,
-    }: FindAllParams,
-    trx: any,
-  ) {
+    params: FindAllParams,
+    db: Knex,
+  ): Promise<PanjarHeaderListResult> {
+    const { search, filters, pagination, sort, isLookUp, useCustomOffset } =
+      params;
     try {
-      const { page = 1, customOffset } = pagination ?? {};
-      let limit = pagination?.limit ?? 0;
+      const page = Number(pagination?.page) || 1;
+      const requestedLimit = Number(pagination?.limit) || 0; // 0 = tanpa limit
 
-      const sortBy = sort?.sortBy || 'nobukti';
-      const sortDirection =
-        sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
-      const safeFilters = filters || {};
-
-      await this.setSessionContext(trx, safeFilters);
-
-      // Count HARUS memakai filter & search yang sama dengan query data —
-      // memakai COUNT tanpa filter (implementasi lama menghitung seluruh isi
-      // tabel) membuat totalPages dan posisi baris ikut salah begitu ada filter
-      // kolom / search aktif.
-      const countResult = await this.baseQuery(trx)
-        .count('* as total')
-        .modify((qb: any) => this.applyFilters(qb, safeFilters, search))
+      const countRow = await db
+        .from(this.source())
+        .count('u.id as total')
+        .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
-      const total = Number(countResult?.total ?? 0);
+      const total = Number(countRow?.total ?? 0);
 
-      if (isLookUp) {
-        // Hasil lookup > 500 baris: jangan tarik semuanya, biarkan komponen
-        // LookUp beralih ke pencarian server-side.
-        if (total > 500) {
-          return {
-            data: [],
-            type: 'json',
-            total,
-            pagination: {
-              currentPage: 1,
-              totalPages: 0,
-              totalItems: total,
-              itemsPerPage: 0,
-            },
-          };
-        }
-        limit = 0; // <= 500: kirim seluruh baris, difilter di client.
+      // LookUp pindah ke mode endpoint bila data terlalu besar untuk Redux.
+      if (isLookUp && total > 500) {
+        return {
+          data: [],
+          type: 'json',
+          total,
+          pagination: {
+            currentPage: 1,
+            totalPages: 0,
+            totalItems: total,
+            itemsPerPage: 0,
+          },
+        };
       }
 
-      const query = this.baseQuery(trx).select(this.selectColumns(trx));
-      query.modify((qb: any) => this.applyFilters(qb, safeFilters, search));
+      const limit = isLookUp ? 0 : requestedLimit;
 
-      const { orderCol } = this.resolvePositionOrder(sortBy, sortDirection);
-      query.orderBy(orderCol, sortDirection);
-      // Tiebreaker: tanpa urutan total, offset/limit bisa memulangkan baris yang
-      // sama di dua halaman berbeda saat grid menggeser window.
-      if (orderCol !== 'u.id') {
-        query.orderBy('u.id', 'asc');
-      }
-
-      const offset =
-        useCustomOffset === true && customOffset !== undefined
-          ? customOffset
-          : (page - 1) * limit;
+      const query = db
+        .from(this.source())
+        .select(this.rowColumns(db))
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .modify((qb) => this.applyOrder(qb, sort?.sortBy, sort?.sortDirection));
 
       if (limit > 0) {
+        const offset =
+          useCustomOffset && pagination?.customOffset !== undefined
+            ? pagination.customOffset
+            : (page - 1) * limit;
         query.offset(offset).limit(limit);
       }
 
-      const data = await query;
-      const totalPages = limit > 0 ? Math.ceil(total / limit) : 1;
-      const responseType = total > 500 ? 'json' : 'local';
-
+      const data: PanjarHeaderRow[] = await query;
       return {
         data,
-        type: responseType,
+        type: total > 500 ? 'json' : 'local',
         total,
         pagination: {
-          currentPage: Number(page),
-          totalPages,
+          currentPage: page,
+          totalPages: limit > 0 ? Math.ceil(total / limit) : 1,
           totalItems: total,
-          itemsPerPage: limit > 0 ? limit : total,
+          itemsPerPage: limit,
         },
       };
     } catch (error) {
-      this.logger.error('Error to findAll Panjar Header', error?.stack);
-      throw new InternalServerErrorException('Failed to fetch data');
+      this.logger.error('Gagal mengambil data panjar', (error as Error)?.stack);
+      throw new InternalServerErrorException('GAGAL MENGAMBIL DATA PANJAR.');
     }
   }
 
-  async findOne(id: string, trx: any) {
+  /** Satu bukti panjar: header + seluruh rinciannya (urutan input). */
+  async findOne(
+    id: string,
+    db: Knex,
+  ): Promise<{ data: PanjarHeaderRow; details: PanjarDetailRow[] }> {
     try {
-      await this.setSessionContext(trx, undefined, { withJenisOrder: false });
+      const header = await this.findRow(id, db);
+      if (!header) throw new NotFoundException('DATA PANJAR TIDAK DITEMUKAN.');
 
-      const data = await trx(`${this.viewName} as u`)
-        .select([
-          'u.id',
-          'u.nobukti',
-          trx.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
-          'u.jenisorder_id',
-          'u.biayaemkl_id',
-          'u.keterangan',
-          'u.modifiedby',
-          'u.jenisorder_nama as jenisorderan_nama',
-          'u.biayaemkl_nama',
-          'detail.orderanmuatan_nobukti',
-          'detail.estimasi',
-          'detail.nominal',
-          'detail.keterangan as keterangan_detail',
-        ])
-        .leftJoin(
-          `${this.detailViewName} as detail`,
-          'u.id',
-          'detail.panjar_id',
+      const { data: details } = await this.panjarmuatandetailService.findAll(
+        id,
+        {
+          pagination: { page: 1, limit: 0 },
+          sort: { sortBy: 'created_at', sortDirection: 'asc' },
+        },
+        db,
+      );
+      return { data: header, details };
+    } catch (error) {
+      throw this.toHttpError(error, 'GAGAL MENGAMBIL DATA PANJAR.', 'simpan');
+    }
+  }
+
+  async update(
+    id: string,
+    dto: UpdatePanjarHeaderDto & GridContext,
+    trx: Knex.Transaction,
+  ): Promise<GridWindow & { updatedItem: PanjarHeaderRow }> {
+    try {
+      // tglbukti sebagai teks 'YYYY-MM-DD' supaya hasChanges membandingkan
+      // nilai yang sebanding dengan hasil formatDateToSQL.
+      const existing: Record<string, unknown> | undefined = await trx(
+        this.tableName,
+      )
+        .select(
+          'nobukti',
+          trx.raw("to_char(tglbukti, 'YYYY-MM-DD') as tglbukti"),
+          'jenisorder_id',
+          'biayaemkl_id',
+          'keterangan',
         )
-        .where('u.id', id)
-        .orderBy('detail.created_at', 'asc')
-        .orderBy('detail.id', 'asc');
+        .where('id', id)
+        .first();
+      if (!existing) {
+        throw new NotFoundException('DATA PANJAR TIDAK DITEMUKAN.');
+      }
 
+      const data = this.toHeaderData(dto);
+      await this.assertTidakDikunci(id, data.modifiedby, trx);
+      await this.assertReferensiAda(data, trx);
+
+      // Nomor bukti tidak pernah berubah, apa pun isi body.
+      const nobukti = String(existing.nobukti);
+      const detail = await this.panjarmuatandetailService.create(
+        this.toDetailPayload(dto, nobukti, data.modifiedby),
+        id,
+        trx,
+      );
+
+      const { modifiedby, ...fields } = data;
+      const headerChanged = this.utilsService.hasChanges(fields, existing);
+      const detailChanged =
+        detail.inserted + detail.updated + detail.deleted > 0;
+      if (headerChanged || detailChanged) {
+        // Hanya kolom form; info, statusformat, created_at tidak tersentuh.
+        await trx(this.tableName)
+          .where('id', id)
+          .update({
+            ...fields,
+            modifiedby,
+            updated_at: this.utilsService.getTime(),
+          });
+      }
+
+      // Kunci edit milik pengguna ini dilepas begitu tersimpan.
+      await trx('locks')
+        .where({ table: this.tableName, tableid: id, editing_by: modifiedby })
+        .delete();
+
+      const updatedItem = (await this.findRow(id, trx)) as PanjarHeaderRow;
+      const grid = await this.buildGridWindow(id, dto, trx);
+
+      await this.logTrailService.create(
+        {
+          namatabel: this.tableName,
+          postingdari: 'EDIT PANJAR BIAYA',
+          idtrans: id,
+          nobuktitrans: nobukti,
+          aksi: 'EDIT',
+          datajson: JSON.stringify(updatedItem),
+          modifiedby,
+        },
+        trx,
+      );
+      return { updatedItem, ...grid };
+    } catch (error) {
+      throw this.toHttpError(error, 'GAGAL MENGUBAH DATA PANJAR.', 'simpan');
+    }
+  }
+
+  async delete(
+    id: string,
+    trx: Knex.Transaction,
+    modifiedby: string,
+  ): Promise<{
+    status: number;
+    message: string;
+    deletedData: PanjarHeaderRow;
+  }> {
+    try {
+      const existing = await this.findRow(id, trx);
+      if (!existing) {
+        throw new NotFoundException('DATA PANJAR TIDAK DITEMUKAN.');
+      }
+      await this.assertTidakDikunci(id, modifiedby, trx);
+
+      await this.panjarmuatandetailService.deleteByHeader(
+        id,
+        existing.nobukti,
+        modifiedby,
+        trx,
+      );
+      await trx(this.tableName).where('id', id).delete();
+      await trx('locks').where({ table: this.tableName, tableid: id }).delete();
+
+      await this.logTrailService.create(
+        {
+          namatabel: this.tableName,
+          postingdari: 'DELETE PANJAR BIAYA',
+          idtrans: id,
+          nobuktitrans: existing.nobukti,
+          aksi: 'DELETE',
+          datajson: JSON.stringify(existing),
+          modifiedby,
+        },
+        trx,
+      );
       return {
-        data: data,
+        status: 200,
+        message: 'Data deleted successfully',
+        deletedData: existing,
       };
     } catch (error) {
-      console.error('Error fetching data panjar header by id:', error);
-      throw new InternalServerErrorException(
-        'Failed to fetch data panjar header by id',
-      );
+      throw this.toHttpError(error, 'GAGAL MENGHAPUS DATA PANJAR.', 'hapus');
     }
   }
 
-  // ─── Export Excel (background job) ─────────────────────────────────────────
+  // ─── Report & export ───────────────────────────────────────────────────────
 
-  private readonly EXPORT_COLUMNS = [
-    'u.nobukti',
-    'u.jenisorder_nama',
-    'u.biayaemkl_nama',
-    'u.keterangan',
-    'u.modifiedby',
-  ];
+  /**
+   * Data PanjarHeader.mrt: satu baris per rincian, kolom header diulang di
+   * setiap baris (header band membaca baris pertama). Panjar tanpa rincian
+   * tetap tercetak satu baris header.
+   */
+  async loadReportData(
+    id: string,
+    { username, judullaporan }: { username: string; judullaporan?: string },
+    db: Knex,
+  ): Promise<Record<string, string | number | null>[]> {
+    const { data: header, details } = await this.findOne(id, db);
 
-  async resolveExportJenisOrderId(db: any, jenisOrderan: any): Promise<string> {
-    return this.resolveJenisOrderId(db, jenisOrderan);
-  }
+    const now = new Date();
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    const tglcetak =
+      `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
+      `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
 
-  private applyExportScope(
-    qb: any,
-    filters: Record<string, any> | undefined,
-    jenisOrderId: string | undefined,
-  ): void {
-    if (filters?.tglDari && filters?.tglSampai) {
-      qb.whereBetween('u.tglbukti', [
-        formatDateToSQL(String(filters.tglDari)),
-        formatDateToSQL(String(filters.tglSampai)),
-      ]);
+    const base = {
+      id: header.id,
+      nobukti: header.nobukti,
+      tglbukti: header.tglbukti,
+      jenisorder_id: header.jenisorder_id,
+      biayaemkl_id: header.biayaemkl_id,
+      keterangan: header.keterangan,
+      // Nama field yang dibaca template lama (LaporanPanjar.mrt).
+      jenisorderan_nama: header.jenisorder_nama,
+      biayaemkl_nama: header.biayaemkl_nama,
+      total: Number(header.total ?? 0),
+      judullaporan: judullaporan ?? 'LAPORAN PANJAR BIAYA',
+      usercetak: username,
+      tglcetak,
+      judul: 'PT. TRANSPORINDO AGUNG SEJAHTERA',
+    };
+
+    if (!details.length) {
+      return [
+        {
+          ...base,
+          orderanmuatan_nobukti: null,
+          estimasi: null,
+          nominal: null,
+          keterangan_detail: null,
+        },
+      ];
     }
 
-    if (jenisOrderId) {
-      // uuid v7 bertipe text (case-sensitive) — dibandingkan apa adanya.
-      qb.andWhere('u.jenisorder_id', jenisOrderId);
-    }
+    // Kolom template bertipe Decimal: kirim angka (Sum di footer).
+    return details.map((row) => ({
+      ...base,
+      orderanmuatan_nobukti: row.orderanmuatan_nobukti,
+      estimasi: Number(row.estimasi ?? 0),
+      nominal: Number(row.nominal ?? 0),
+      keterangan_detail: row.keterangan,
+    }));
   }
 
+  /**
+   * Query export: filter (periode + kolom + search) & sort yang sama dengan
+   * findAll, tanpa paging. Dipisah supaya jalur background bisa `.stream()`.
+   */
   buildExportQuery(
-    {
-      search,
-      filters,
-      sort,
-      jenisOrderId,
-    }: Pick<FindAllParams, 'search' | 'filters' | 'sort'> & {
-      jenisOrderId?: string;
-    },
-    db: any,
-  ) {
-    const sortBy = sort?.sortBy || 'nobukti';
-    const sortDirection =
-      sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
-
-    const query = db(`${this.viewName} as u`)
-      .select([
-        ...this.EXPORT_COLUMNS,
-        db.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
-        db.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-        db.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-      ])
-      .modify((qb: any) => this.applyExportScope(qb, filters, jenisOrderId))
-      .modify((qb: any) => this.applyFilters(qb, filters, search));
-
-    // Urutan mengikuti grid: kolom jenis order / biaya emkl diurut memakai
-    // TEKS lookup-nya, bukan id uuid-nya (lihat resolvePositionOrder).
-    const { orderCol } = this.resolvePositionOrder(sortBy, sortDirection);
-    query.orderBy(orderCol, sortDirection);
-    if (orderCol !== 'u.id') {
-      query.orderBy('u.id', 'asc');
-    }
-
-    return query;
+    { search, filters, sort }: QueryParams,
+    db: Knex,
+  ): Knex.QueryBuilder {
+    return db
+      .from(this.source())
+      .select(this.exportColumns(db))
+      .modify((qb) => this.applyFilters(qb, filters ?? {}, search))
+      .modify((qb) => this.applyOrder(qb, sort?.sortBy, sort?.sortDirection));
   }
 
   async countExportRows(
-    {
-      search,
-      filters,
-      jenisOrderId,
-    }: Pick<FindAllParams, 'search' | 'filters'> & { jenisOrderId?: string },
-    db: any,
+    { search, filters }: Pick<FindAllParams, 'search' | 'filters'>,
+    db: Knex,
   ): Promise<number> {
-    const result = await db(`${this.viewName} as u`)
-      .count('* as total')
-      .modify((qb: any) => this.applyExportScope(qb, filters, jenisOrderId))
-      .modify((qb: any) => this.applyFilters(qb, filters, search))
+    const result = await db
+      .from(this.source())
+      .count('u.id as total')
+      .modify((qb) => this.applyFilters(qb, filters ?? {}, search))
       .first();
-
     return Number(result?.total ?? 0);
   }
 
-  readonly exportSheet = {
+  /** Definisi sheet export background (streaming). */
+  readonly exportSheet: ExportSheetDefinition = {
     sheetName: 'Data Export',
     titleLines: [
       'PT. TRANSPORINDO AGUNG SEJAHTERA',
-      'LAPORAN PANJAR',
+      'LAPORAN PANJAR BIAYA',
       'Data Export',
     ],
     headers: [
       'NO.',
       'NO BUKTI',
       'TGL BUKTI',
-      'JENIS ORDERAN',
+      'JENIS ORDER',
       'BIAYA EMKL',
       'KETERANGAN',
+      'TOTAL',
       'MODIFIED BY',
       'CREATED AT',
       'UPDATED AT',
     ],
-    columnWidths: [5, 25, 15, 20, 30, 30, 20, 22, 22],
-    mapRow: (row: any, rowNumber: number) => [
+    columnWidths: [6, 22, 14, 20, 30, 40, 18, 16, 20, 20],
+    columnFormats: [
+      null,
+      null,
+      { numFmt: EXCEL_FORMAT.TANGGAL, align: 'center' },
+      null,
+      null,
+      null,
+      { numFmt: EXCEL_FORMAT.ANGKA_DESIMAL },
+      null,
+      { numFmt: EXCEL_FORMAT.TANGGAL_JAM, align: 'center' },
+      { numFmt: EXCEL_FORMAT.TANGGAL_JAM, align: 'center' },
+    ],
+    totalRow: { label: 'TOTAL', sumColumns: [6] },
+    mapRow: (row: PanjarHeaderExportRow, rowNumber: number) => [
       rowNumber,
       row.nobukti,
       row.tglbukti,
       row.jenisorder_nama,
       row.biayaemkl_nama,
       row.keterangan,
+      row.total,
       row.modifiedby,
       row.created_at,
       row.updated_at,
     ],
   };
-
-  async update(id: string, data: any, trx: any) {
-    try {
-      const existingData = await trx(this.tableName).where('id', id).first();
-      if (!existingData) {
-        throw new NotFoundException(`Panjar dengan id ${id} tidak ditemukan`);
-      }
-
-      const { sortBy, sortDirection, filters, search, limit } = data;
-
-      const sortColumn = sortBy || 'nobukti';
-      const sortDir = sortDirection || 'asc';
-      const pageLimit = Number(limit) > 0 ? Number(limit) : 10;
-
-      await this.setSessionContext(trx, filters);
-
-      const updated_at = this.utilsService.getTime();
-      const nobukti = data.nobukti || existingData.nobukti;
-
-      const headerData: Record<string, any> = {
-        nobukti,
-        tglbukti: formatDateToSQL(String(data?.tglbukti)),
-        jenisorder_id: data.jenisorder_id,
-        biayaemkl_id: data.biayaemkl_id,
-        keterangan: data.keterangan ?? null,
-        info: data.info ?? null,
-        modifiedby: data.modifiedby,
-        updated_at,
-      };
-
-      this.uppercaseFields.forEach((field) => {
-        if (typeof headerData[field] === 'string') {
-          headerData[field] = headerData[field].toUpperCase();
-        }
-      });
-
-      const hasChanges = this.utilsService.hasChanges(headerData, existingData);
-      if (hasChanges) {
-        await trx(this.tableName).where('id', id).update(headerData);
-      }
-
-      // Detail selalu di-sinkronkan walau header tidak berubah: user bisa
-      // menambah/menghapus baris detail tanpa menyentuh field header.
-      // Guard Array.isArray: payload TANPA `details` sama sekali (mis. dipanggil
-      // dari tempat lain) tidak boleh diartikan "hapus semua detail" — itu hanya
-      // berlaku untuk array kosong yang memang dikirim eksplisit.
-      if (Array.isArray(data.details)) {
-        await this.panjarmuatandetailService.create(
-          this.buildDetailPayload(
-            data.details,
-            nobukti,
-            id,
-            headerData.modifiedby,
-          ),
-          id,
-          trx,
-        );
-      }
-
-      // Ambil baris yang SUDAH diperbarui (tanpa filter kolom) supaya selalu
-      // ketemu walau hasil edit tak lagi cocok dengan filter aktif.
-      const updatedItem = await this.baseQuery(trx)
-        .select(this.selectColumns(trx))
-        .where('u.id', id)
-        .first();
-
-      await this.logTrailService.create(
-        {
-          namatabel: this.tableName,
-          postingdari: 'EDIT PANJAR HEADER',
-          idtrans: id,
-          nobuktitrans: id,
-          aksi: 'EDIT',
-          datajson: JSON.stringify(updatedItem),
-          modifiedby: headerData.modifiedby,
-        },
-        trx,
-      );
-
-      const totalRecords = await this.baseQuery(trx)
-        .count('* as total')
-        .modify((qb: any) => this.applyFilters(qb, filters, search))
-        .first();
-      const totalItems = Number(totalRecords?.total ?? 0);
-
-      const posisi = await this.resolvePosition(
-        trx,
-        id,
-        filters,
-        search,
-        sortColumn,
-        sortDir,
-      );
-
-      const paged = await this.buildPagedResult(
-        trx,
-        posisi,
-        totalItems,
-        pageLimit,
-        sortColumn,
-        sortDir,
-        filters,
-        search,
-      );
-
-      return { updatedItem, ...paged };
-    } catch (error) {
-      console.error(
-        'Error process update panjar header in service:',
-        error.message,
-      );
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new InternalServerErrorException(
-        'Error update panjar header in service',
-      );
-    }
-  }
-
-  async delete(id: string, trx: any, modifiedby: any) {
-    try {
-      const checkDataDetail = await trx('panjarmuatandetail')
-        .select('id')
-        .where('panjar_id', id);
-
-      if (checkDataDetail && checkDataDetail.length > 0) {
-        for (const detail of checkDataDetail) {
-          await this.panjarmuatandetailService.delete(
-            detail.id,
-            trx,
-            modifiedby,
-          );
-        }
-      }
-
-      const deletedData = await this.utilsService.lockAndDestroy(
-        id,
-        this.tableName,
-        'id',
-        trx,
-      );
-
-      await this.logTrailService.create(
-        {
-          namatabel: this.tableName,
-          postingdari: 'DELETE PANJAR HEADER',
-          idtrans: id,
-          nobuktitrans: id,
-          aksi: 'DELETE',
-          datajson: JSON.stringify(deletedData),
-          modifiedby: String(modifiedby ?? '').toUpperCase(),
-        },
-        trx,
-      );
-
-      return { status: 200, message: 'Data deleted successfully', deletedData };
-    } catch (error) {
-      console.log('Error deleting data:', error);
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new InternalServerErrorException('Failed to delete data');
-    }
-  }
-
-  async checkValidasi(aksi: string, value: any, editedby: any, trx: any) {
-    try {
-      if (aksi === 'EDIT') {
-        const forceEdit = await this.locksService.forceEdit(
-          this.tableName,
-          value,
-          editedby,
-          trx,
-        );
-
-        return forceEdit;
-      } else if (aksi === 'DELETE') {
-        return {
-          status: 'success',
-          message: 'Data aman untuk dihapus.',
-        };
-      }
-    } catch (error) {
-      console.error('Error di checkValidasi:', error);
-      throw new InternalServerErrorException('Failed to check validation');
-    }
-  }
-
-  async exportToExcel(data: any) {
-    const dataHeader = data.data[0];
-    const workbook = new Workbook();
-    const worksheet = workbook.addWorksheet('Data Export');
-
-    worksheet.mergeCells('A1:E1');
-    worksheet.mergeCells('A2:E2');
-    worksheet.getCell('A1').value = 'PT. TRANSPORINDO AGUNG SEJAHTERA';
-    worksheet.getCell('A2').value = 'LAPORAN PANJAR';
-
-    ['A1', 'A2', 'A3'].forEach((cellKey, i) => {
-      worksheet.getCell(cellKey).alignment = {
-        horizontal: 'center',
-        vertical: 'middle',
-      };
-      worksheet.getCell(cellKey).font = {
-        name: 'Tahoma',
-        size: i === 0 ? 14 : 10,
-        bold: true,
-      };
-    });
-
-    worksheet.getCell('B5').value = 'NO BUKTI :';
-    worksheet.getCell('B6').value = 'TGL BUKTI :';
-    worksheet.getCell('B7').value = 'JENIS ORDER :';
-    worksheet.getCell('B8').value = 'BIAYA EMKL :';
-    worksheet.getCell('B9').value = 'KETERANGAN :';
-
-    worksheet.getCell('C5').value = dataHeader.nobukti;
-    worksheet.getCell('C6').value = dataHeader.tglbukti;
-    worksheet.getCell('C7').value = dataHeader.jenisorderan_nama;
-    worksheet.getCell('C8').value = dataHeader.biayaemkl_nama;
-    worksheet.getCell('C9').value = dataHeader.keterangan;
-
-    const headers = [
-      'NO.',
-      'NO BUKTI ORDERAN',
-      'ESTIMASI',
-      'NOMINAL',
-      'KETERANGAN',
-    ];
-
-    headers.forEach((header, index) => {
-      const cell = worksheet.getCell(11, index + 1);
-      cell.value = header;
-      cell.fill = {
-        type: 'pattern',
-        pattern: 'solid',
-        fgColor: { argb: 'FFFF00' },
-      };
-      cell.font = { bold: true, name: 'Tahoma', size: 10 };
-      cell.alignment = {
-        horizontal: 'center',
-        vertical: 'middle',
-      };
-
-      cell.border = {
-        top: { style: 'thin' },
-        left: { style: 'thin' },
-        bottom: { style: 'thin' },
-        right: { style: 'thin' },
-      };
-    });
-
-    data.data.forEach((row, rowIndex) => {
-      const currentRow = rowIndex + 12;
-      const rowValues = [
-        rowIndex + 1,
-        row.orderanmuatan_nobukti,
-        row.estimasi,
-        row.nominal,
-        row.keterangan_detail,
-      ];
-
-      rowValues.forEach((value, colIndex) => {
-        const cell = worksheet.getCell(currentRow, colIndex + 1);
-
-        cell.value = value ?? '';
-        cell.font = { name: 'Tahoma', size: 10 };
-
-        if (colIndex === 2 || colIndex === 3) {
-          cell.value = Number(value ?? 0);
-          cell.numFmt = '#,##0.00'; // format angka dengan ribuan
-          cell.alignment = {
-            horizontal: 'right',
-            vertical: 'middle',
-          };
-        } else if (colIndex === 0) {
-          cell.alignment = { horizontal: 'center', vertical: 'middle' };
-        } else {
-          cell.alignment = { horizontal: 'left', vertical: 'middle' };
-        }
-
-        cell.border = {
-          top: { style: 'thin' },
-          left: { style: 'thin' },
-          bottom: { style: 'thin' },
-          right: { style: 'thin' },
-        };
-      });
-    });
-
-    worksheet.columns
-      .filter((c): c is Column => !!c)
-      .forEach((col) => {
-        let maxLength = 0;
-        col.eachCell({ includeEmpty: true }, (cell) => {
-          const cellValue = cell.value ? cell.value.toString() : '';
-          maxLength = Math.max(maxLength, cellValue.length);
-        });
-        col.width = maxLength + 2;
-      });
-
-    worksheet.getColumn(1).width = 6;
-
-    const tempDir = path.resolve(process.cwd(), 'tmp');
-    if (!fs.existsSync(tempDir)) {
-      fs.mkdirSync(tempDir, { recursive: true });
-    }
-
-    const tempFilePath = path.resolve(
-      tempDir,
-      `laporan_panjar_${Date.now()}.xlsx`,
-    );
-    await workbook.xlsx.writeFile(tempFilePath);
-
-    return tempFilePath;
-  }
 }

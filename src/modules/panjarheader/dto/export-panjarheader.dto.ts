@@ -1,17 +1,10 @@
 import { z } from 'zod';
 
 /**
- * Payload export Excel Panjar (background job).
- *
- * Bentuknya sengaja sama dengan state `filters` di grid frontend (search
- * global + filter per kolom + sort). `page` dan `limit` tidak dipakai: export
- * selalu mengambil SELURUH baris yang lolos filter, bukan hanya halaman yang
- * sedang tampil.
- *
- * `filters` di sini ikut membawa tglDari/tglSampai/jenisOrderan dari FilterGrid.
- * Di jalur grid ketiganya jadi predikat di dalam view lewat session context,
- * tapi export mengalirkan baris di luar transaksi — lihat catatan di
- * PanjarheaderService.buildExportQuery.
+ * Payload export Excel Panjar Biaya (background job). Bentuknya sama dengan
+ * state filter grid: search global + filter per kolom + periode
+ * (`filters.tglDari` / `filters.tglSampai`, DD-MM-YYYY) + sort. Export selalu
+ * mengambil SELURUH baris yang lolos filter, bukan hanya halaman yang tampil.
  */
 export const ExportPanjarheaderSchema = z.object({
   search: z.string().optional(),
