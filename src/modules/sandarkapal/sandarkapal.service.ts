@@ -10,6 +10,7 @@ import {
 import { Knex } from 'knex';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
+import { RedisService } from 'src/common/redis/redis.service';
 import { ExportSheetDefinition } from 'src/common/report/export-job.service';
 import {
   calculateItemIndex,
@@ -123,6 +124,7 @@ export class SandarkapalService {
   constructor(
     private readonly utilsService: UtilsService,
     private readonly logTrailService: LogtrailService,
+    private readonly redisService: RedisService,
   ) {}
 
   /**
@@ -363,6 +365,11 @@ export class SandarkapalService {
       pagedData[p] = rows.slice(i * limit, (i + 1) * limit);
     });
     const { zeroBasedIndex } = calculateItemIndex(posisi, fetchedPages, limit);
+
+    await this.redisService.set(
+      `${this.tableName}-page-${pageNumber}`,
+      JSON.stringify(rows),
+    );
 
     return {
       itemIndex: Math.max(0, zeroBasedIndex),

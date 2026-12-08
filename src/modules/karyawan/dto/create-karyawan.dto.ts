@@ -1,65 +1,47 @@
-import { isRecordExistCI } from 'src/utils/utils.service';
 import { z } from 'zod';
+import { isRecordExistCI } from 'src/utils/utils.service';
+import { zodNumberField } from 'src/utils/field-helpers';
+export const CreateKaryawanSchema = z.object({
+  // jabatan_id menyimpan jabatan.id (varchar), bukan angka. Jangan z.number()
+  // — frontend mengirim id string sehingga z.number() menolaknya.
+  jabatan_id: z.string().nullable().optional(),
+  jabatan_id_text: z.string().nullable().optional(),
+  kodeabsen: z
+    .string()
+    .trim()
+    .max(200, { message: 'KODEABSEN MAKSIMAL 200 KARAKTER' })
+    .nullable()
+    .optional(),
 
-const baseFields = {
+  // karyawan_id menyimpan karyawan.id (varchar), bukan angka. Jangan z.number()
+  // — frontend mengirim id string sehingga z.number() menolaknya.
+  karyawan_id: z.string().nullable().optional(),
+  karyawan_id_text: z.string().nullable().optional(),
   nama: z
     .string()
     .trim()
-    .min(1, { message: 'Nama Karyawan Wajib Diisi' })
-    .max(255),
-  kodeabsen: z.string().trim().nullable().optional(),
-  absen_id: z.string().min(1, { message: 'ID Absen Wajib Diisi' }),
-  // Tautan ke sistem HR eksternal yang tak tersedia di deployment ini.
-  // TIDAK wajib: kolomnya punya FK self-reference ke karyawan(id), jadi nilai
-  // sentinel lama ('0') selalu melanggar FK. Service menormalkannya jadi NULL.
-  karyawan_id: z.string().trim().nullable().optional(),
-  jabatan_id: z.string().min(1, { message: 'Jabatan Wajib Diisi' }),
+    .refine(
+      async (value) => {
+        if (!value) return true;
+        const exists = await isRecordExistCI('nama', value, 'karyawan');
+        return !exists; // Validasi jika nama sudah ada
+      },
+      {
+        message: 'Karyawan dengan nama ini sudah ada',
+      },
+    )
+    .nullable()
+    .optional(),
   keterangan: z.string().trim().nullable().optional(),
-  statusaktif: z.string(), // Ensure non-negative
+
+  // statusaktif menyimpan id parameter (varchar), bukan angka. Jangan z.number()
+  // — frontend mengirim id string sehingga z.number() menolaknya.
+  statusaktif: z.string().nullable().optional(),
+  statusaktif_text: z.string().nullable().optional(),
+  absen_id: zodNumberField('ABSEN', { required: false, integer: true }),
+
+  info: z.string().nullable().optional(),
   modifiedby: z.string().nullable().optional(),
-};
+});
 
-export const createKaryawanSchema = z
-  .object({
-    ...baseFields,
-  })
-  .superRefine(async (data, ctx) => {
-    // Unik berdasarkan NAMA (case-insensitive), bukan karyawan_id: kolom
-    // karyawan_id mengacu ke sistem HR eksternal yang tak tersedia di
-    // deployment ini sehingga seluruh baris bernilai '0' — cek unik di kolom
-    // itu memblokir semua penambahan data.
-    const existsName = await isRecordExistCI('nama', data.nama, 'karyawan');
-    if (existsName) {
-      ctx.addIssue({
-        path: ['nama'],
-        code: 'custom',
-        message: 'Nama karyawan ini sudah ada',
-      });
-    }
-    // Validasi khusus penambahan create dapat disimpan di sini
-  });
-export type CreateKaryawanDto = z.infer<typeof createKaryawanSchema>;
-
-export const updateKaryawanSchema = z
-  .object({
-    ...baseFields,
-    id: z.string({ required_error: 'Id wajib diisi untuk update' }),
-  })
-  .superRefine(async (data, ctx) => {
-    // Sama seperti create, tapi baris yang sedang diedit dikecualikan
-    const existsName = await isRecordExistCI(
-      'nama',
-      data.nama,
-      'karyawan',
-      data.id,
-    );
-    if (existsName) {
-      ctx.addIssue({
-        path: ['nama'],
-        code: 'custom',
-        message: 'Nama karyawan ini sudah ada',
-      });
-    }
-    // Validasi khusus penambahan create dapat disimpan di sini
-  });
-export type UpdateKaryawanDto = z.infer<typeof updateKaryawanSchema>;
+export type CreateKaryawanDto = z.infer<typeof CreateKaryawanSchema>;

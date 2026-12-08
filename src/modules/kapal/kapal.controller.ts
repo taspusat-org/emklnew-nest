@@ -31,16 +31,27 @@ import { Response } from 'express';
 import * as fs from 'fs';
 import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
 import { isRecordExist } from 'src/utils/utils.service';
+import { ReportJobService } from 'src/common/report/report-job.service';
+import { ExportJobService } from 'src/common/report/export-job.service';
+import { ExportKapalDto, ExportKapalSchema } from './dto/export-kapal.dto';
+import { ReportKapalDto, ReportKapalSchema } from './dto/report-kapal.dto';
 
 @Controller('kapal')
 export class KapalController {
-  constructor(private readonly kapalService: KapalService) {}
+  constructor(private readonly kapalService: KapalService,
+    private readonly reportJobService: ReportJobService,
+    private readonly exportJobService: ExportJobService,
+
+  ) {}
 
   @UseGuards(AuthGuard)
   @Post()
   //@KAPAL
   async create(
-    @Body(new ZodValidationPipe(CreateKapalSchema), KeyboardOnlyValidationPipe)
+    @Body(
+      new ZodValidationPipe(CreateKapalSchema),
+      KeyboardOnlyValidationPipe,
+    )
     data: CreateKapalDto,
     @Req() req,
   ) {
@@ -49,18 +60,16 @@ export class KapalController {
       data.modifiedby = req.user?.user?.username || 'unknown';
 
       const result = await this.kapalService.create(data, trx);
-
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
-      console.error('Error while creating type kapal in controller', error);
+      console.error('Error while creating kapal in controller', error);
 
       if (error instanceof HttpException) {
-        throw error; // If it's already a HttpException, rethrow it
+        throw error;
       }
 
-      // Generic error handling, if something unexpected happens
       throw new HttpException(
         {
           statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
@@ -71,11 +80,6 @@ export class KapalController {
     }
   }
 
-  @Post('report-byselect')
-  async findAllByIds(@Body() ids: { id: string }[]) {
-    return this.kapalService.findAllByIds(ids);
-  }
-
   @Get()
   //@KAPAL
   @UsePipes(new ZodValidationPipe(FindAllSchema))
@@ -84,7 +88,7 @@ export class KapalController {
       query;
 
     const sortParams = {
-      sortBy: sortBy || 'id',
+      sortBy: sortBy || 'nama',
       sortDirection: sortDirection || 'asc',
     };
 
@@ -100,16 +104,147 @@ export class KapalController {
       sort: sortParams as { sortBy: string; sortDirection: 'asc' | 'desc' },
       isLookUp: isLookUp === 'true',
     };
+
+    return this.kapalService.findAll(params, dbMssql);
+  }
+
+  @UseGuards(AuthGuard)
+  @Put('update/:id')
+  //@KAPAL
+  async update(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdateKapalSchema))
+    data: UpdateKapalDto,
+    @Req() req,
+  ) {
     const trx = await dbMssql.transaction();
     try {
-      const result = await this.kapalService.findAll(params, trx);
-      trx.commit();
+      data.modifiedby = req.user?.user?.username || 'unknown';
+      const result = await this.kapalService.update(id, data, trx);
+
+      await trx.commit();
       return result;
     } catch (error) {
-      trx.rollback();
-      console.error('Error fetching all kapals:', error);
-      throw new InternalServerErrorException('Failed to fetch kapals');
+      await trx.rollback();
+      console.error('Error updating kapal in controller:', error);
+
+      if (error instanceof HttpException) throw error;
+
+      const lockTimeout =
+        error?.number === 1222 ||
+        error?.originalError?.info?.number === 1222 ||
+        /lock request time out/i.test(error?.message ?? '');
+
+      if (lockTimeout) {
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.CONFLICT,
+            message: 'Data sedang diproses transaksi lain, silakan coba lagi.',
+          },
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+          message: 'Failed to Update kapal',
+        },
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
     }
+  }
+  @UseGuards(AuthGuard)
+  @Delete(':id')
+  //@KAPAL
+  async delete(@Param('id') id: string, @Req() req) {
+    const trx = await dbMssql.transaction();
+    try {
+      const result = await this.kapalService.delete(
+        id,
+        trx,
+        req.user?.user?.username,
+      );
+
+      if (result.status === 404) {
+        throw new NotFoundException(result.message);
+      }
+
+      await trx.commit();
+      return result;
+    } catch (error) {
+      await trx.rollback();
+      console.error('Error deleting kapal in controller:', error);
+
+      if (error instanceof HttpException) {
+        throw error;
+      }
+
+      throw new InternalServerErrorException('Failed to delete kapal');
+    }
+  }
+
+  @UseGuards(AuthGuard)
+  @Post('report')
+  //@KAPAL
+  async report(
+    @Body(new ZodValidationPipe(ReportKapalSchema))
+    body: ReportKapalDto,
+    @Req() req,
+  ) {
+    const { mrtName, search, filters, sortBy, sortDirection, judullaporan } =
+      body;
+    const username = req.user?.user?.username ?? 'unknown';
+
+    return this.reportJobService.start({
+      mrtName,
+      loadData: () =>
+        this.kapalService.loadReportData(
+          {
+            search,
+            filters: (filters ?? {}) as Record<string, string | number>,
+            sort: {
+              sortBy: sortBy || 'nama',
+              sortDirection: sortDirection || 'asc',
+            },
+          },
+          { username, judullaporan },
+          dbMssql,
+        ),
+    });
+  }
+
+  @UseGuards(AuthGuard)
+  @Post('export')
+  async exportBackground(
+    @Body(new ZodValidationPipe(ExportKapalSchema))
+    body: ExportKapalDto,
+  ) {
+    const { search, filters, sortBy, sortDirection } = body;
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp =
+      `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+      `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+    const queryParams = {
+      search,
+      filters: (filters ?? {}) as Record<string, string | number>,
+      sort: {
+        sortBy: sortBy || 'nama',
+        sortDirection: (sortDirection || 'asc') as 'asc' | 'desc',
+      },
+    };
+
+    return this.exportJobService.start({
+      filename: `laporan_kapal_${stamp}.xlsx`,
+      countRows: () =>
+        this.kapalService.countExportRows(queryParams, dbMssql),
+      streamRows: () =>
+        this.kapalService.buildExportQuery(queryParams, dbMssql).stream(),
+      sheet: this.kapalService.exportSheet,
+    });
   }
 
   @Get('/export')
@@ -138,111 +273,6 @@ export class KapalController {
     } catch (error) {
       console.error('Error exporting to Excel:', error);
       res.status(500).send('Failed to export file');
-    }
-  }
-
-  @Post('/export-byselect')
-  async exportToExcelBySelect(
-    @Body() ids: { id: string }[],
-    @Res() res: Response,
-  ) {
-    try {
-      const data = await this.kapalService.findAllByIds(ids);
-
-      if (!Array.isArray(data)) {
-        throw new Error('Data is not an array or is undefined.');
-      }
-
-      const tempFilePath = await this.kapalService.exportToExcel(data);
-
-      const fileStream = fs.createReadStream(tempFilePath);
-
-      res.setHeader(
-        'Content-Type',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      );
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="laporan_kapal.xlsx"',
-      );
-
-      fileStream.pipe(res);
-    } catch (error) {
-      console.error('Error exporting to Excel:', error);
-      res.status(500).send('Failed to export file');
-    }
-  }
-
-  @Get(':id')
-  async findOne(@Param('id') id: string) {
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.kapalService.getById(id, trx);
-      if (!result) {
-        throw new Error('Data not found');
-      }
-
-      await trx.commit();
-      return result;
-    } catch (error) {
-      console.error('Error fetching data by id:', error);
-
-      await trx.rollback();
-      throw new Error('Failed to fetch data by id');
-    }
-  }
-
-  @UseGuards(AuthGuard)
-  @Put('update/:id')
-  //@KAPAL
-  async update(
-    @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateKapalSchema))
-    data: UpdateKapalDto,
-    @Req() req,
-  ) {
-    const trx = await dbMssql.transaction();
-    try {
-      data.modifiedby = req.user?.user?.username || 'unknown';
-
-      const result = await this.kapalService.update(id, data, trx);
-
-      await trx.commit();
-      return result;
-    } catch (error) {
-      await trx.rollback();
-      console.error('Error updating kapal in controller:', error);
-      throw new Error('Failed to update kapal');
-    }
-  }
-
-  @UseGuards(AuthGuard)
-  @Delete(':id')
-  //@KAPAL
-  async delete(@Param('id') id: string, @Req() req) {
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.kapalService.delete(
-        id,
-        trx,
-        req.user?.user?.username,
-      );
-
-      if (result.status === 404) {
-        throw new NotFoundException(result.message);
-      }
-
-      await trx.commit();
-      return result;
-    } catch (error) {
-      await trx.rollback();
-      console.error('Error deleting kapal in controller:', error);
-
-      if (error instanceof HttpException) {
-        throw error;
-      }
-
-      throw new InternalServerErrorException('Failed to delete kapal');
     }
   }
 }
