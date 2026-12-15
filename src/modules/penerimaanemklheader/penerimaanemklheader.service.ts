@@ -9,9 +9,14 @@ import { ModuleRef } from '@nestjs/core';
 import { CreatePenerimaanemklheaderDto } from './dto/create-penerimaanemklheader.dto';
 import { UpdatePenerimaanemklheaderDto } from './dto/update-penerimaanemklheader.dto';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, formatDateToSQL, UtilsService  } from 'src/utils/utils.service';
+import {
+  withUuidV7,
+  formatDateToSQL,
+  UtilsService,
+} from 'src/utils/utils.service';
 import { tandatanya } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
+import { numberToTerbilang } from 'src/utils/terbilang';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { LocksService } from '../locks/locks.service';
 import { GlobalService } from '../global/global.service';
@@ -53,7 +58,6 @@ export class PenerimaanemklheaderService implements OnModuleInit {
   async create(data: any, trx: any) {
     try {
       let penerimaanNoBukti = data.penerimaan_nobukti;
-      const hutangNoBukti = '';
       let grp = '';
       let subgrp = '';
       let postingdari = '';
@@ -70,7 +74,10 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         penerimaan_nobukti:
           penerimaanNoBukti ?? data.penerimaan_nobukti ?? null,
         pengeluaran_nobukti: data.pengeluaran_nobukti ?? null,
-        hutang_nobukti: hutangNoBukti ?? data.hutang_nobukti ?? null,
+        // JANGAN '' di sini. Kolomnya punya FK ke hutangheader(nobukti) dan
+        // tidak ada nobukti kosong di sana, jadi insert dengan '' selalu
+        // ditolak dan SIMPAN gagal untuk semua jenis penerimaan.
+        hutang_nobukti: data.hutang_nobukti ?? null,
         statusformat: data.format ?? null,
         info: data.info ?? null,
         modifiedby: data.modifiedby ?? null,
@@ -90,7 +97,14 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         }
       });
       const parameter = await trx('parameter')
-        .select('grp', 'subgrp')
+        .select(
+          'grp',
+          'subgrp',
+          // Tabel parameter tidak punya kolom memo_nama; isinya ada di dalam
+          // JSON kolom memo. Tanpa ini postingdari selalu undefined dan
+          // penerimaan induk tersimpan tanpa keterangan asal posting.
+          trx.raw(`JSON_VALUE(${memoExpr}, '$.MEMO') AS memo_nama`),
+        )
         .where('id', data.format)
         .first();
       if (data.coaproses) {
@@ -111,6 +125,14 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       );
       insertData.nobukti = nomorBukti;
 
+      // Header sendiri HARUS tersimpan sebelum penerimaan induk dibuat:
+      // penerimaandetail.penerimaanemklheader_nobukti punya FK ke nobukti ini
+      // (FK_penerimaandetail_penerimaanemklheader_nobukti, tidak deferrable),
+      // jadi urutan sebaliknya selalu ditolak Postgres.
+      const insertedItems = await trx(this.tableName)
+        .insert(await withUuidV7(trx, insertData))
+        .returning('*');
+
       if (!data.coaproses) {
         const requestPenerimaan = {
           tglbukti: insertData.tglbukti,
@@ -118,6 +140,10 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           bank_id: insertData.bank_id,
           nowarkat: insertData.nowarkat,
           postingdari: postingdari,
+          // WAJIB diteruskan. penerimaanheader.create meneruskannya ke
+          // jurnalumumheader yang kolom modifiedby-nya NOT NULL, jadi tanpa
+          // ini SIMPAN gagal 500 untuk semua jenis non-coaproses.
+          modifiedby: insertData.modifiedby,
         };
 
         const penerimaanDetails = data.details.map((detail: any) => {
@@ -142,12 +168,12 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           throw new Error('Gagal membuat pengeluaran: nobukti tidak terbentuk');
         }
         insertData.penerimaan_nobukti = penerimaanNoBukti;
+        await trx(this.tableName)
+          .where('id', insertedItems[0].id)
+          .update({ penerimaan_nobukti: penerimaanNoBukti });
+        insertedItems[0].penerimaan_nobukti = penerimaanNoBukti;
       }
-      console.log(insertData, 'insertData33333');
 
-      const insertedItems = await trx(this.tableName)
-        .insert(await withUuidV7(trx, insertData))
-        .returning('*');
       if (data.details.length > 0) {
         const detailsWithNobukti = data.details.map((detail: any) => {
           const {
@@ -163,7 +189,6 @@ export class PenerimaanemklheaderService implements OnModuleInit {
             modifiedby: insertData.modifiedby,
           };
         });
-        console.log(detailsWithNobukti, 'detailsWithNobukti');
         // Pass the updated details with nobukti to the detail creation  service
         await this.penerimaanemkldetailService.create(
           detailsWithNobukti,
@@ -174,36 +199,10 @@ export class PenerimaanemklheaderService implements OnModuleInit {
 
       const newItem = insertedItems[0];
 
-      const { data: filteredItems } = await this.findAll(
-        {
-          search: data.search,
-          filters: data.filters,
-          pagination: { page: data.page, limit: 0 },
-          sort: { sortBy: data.sortBy, sortDirection: data.sortDirection },
-          isLookUp: false, // Set based on your requirement (e.g., lookup flag)
-        },
+      const { pageNumber, dataIndex } = await this.resolveGridPosition(
         trx,
-      );
-
-      // Cari index item baru di hasil yang sudah difilter
-      let itemIndex = filteredItems.findIndex(
-        (item) => String(item.id) === String(newItem.id),
-      );
-
-      if (itemIndex === -1) {
-        itemIndex = 0;
-      }
-
-      const pageNumber = Math.floor(itemIndex / data.limit) + 1;
-      const endIndex = pageNumber * data.limit;
-
-      // Ambil data hingga halaman yang mencakup item baru
-      const limitedItems = filteredItems.slice(0, endIndex);
-
-      // Simpan ke Redis
-      await this.redisService.set(
-        `${this.tableName}-allItems`,
-        JSON.stringify(limitedItems),
+        newItem.id,
+        data,
       );
 
       await this.logTrailService.create(
@@ -222,11 +221,227 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       return {
         newItem,
         pageNumber,
-        itemIndex,
+        dataIndex,
       };
     } catch (error) {
       console.log(error);
       throw new Error(`Error: ${error}`);
+    }
+  }
+
+  // ─── Query dasar ───────────────────────────────────────────────────────────
+
+  // Tidak ada view vpenerimaanemklheader (berbeda dengan vblheader /
+  // vshippinginstructionheader), jadi relasinya dirakit di sini supaya query
+  // data, count, dan perhitungan posisi memakai sumber yang persis sama.
+  private baseQuery(trx: any) {
+    return (
+      trx(`${this.tableName} as u`)
+        .leftJoin('karyawan as k', 'u.karyawan_id', 'k.id')
+        .leftJoin('bank as b', 'u.bank_id', 'b.id')
+        .leftJoin('penerimaanemkl as pe', 'u.statusformat', 'pe.format')
+        // jenisposting masih bigint (id lama) sedangkan parameter.id sudah text
+        // sejak migrasi UUID. Tanpa cast, SELURUH query gagal di parse dengan
+        // "operator does not exist: bigint = text" — grid tidak pernah tampil.
+        .leftJoin('parameter as p', trx.raw('u.jenisposting::text = p.id'))
+    );
+  }
+
+  private selectColumns(trx: any) {
+    return [
+      'u.id',
+      'u.nobukti',
+      trx.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
+      trx.raw("TO_CHAR(u.tgljatuhtempo, 'DD-MM-YYYY') as tgljatuhtempo"),
+      'u.keterangan',
+      'u.karyawan_id',
+      'k.nama as karyawan_nama',
+      'u.jenisposting',
+      'p.text as jenisposting_nama',
+      'u.bank_id',
+      'b.nama as bank_nama',
+      'u.nowarkat',
+      'u.penerimaan_nobukti',
+      'u.pengeluaran_nobukti',
+      'u.hutang_nobukti',
+      'u.statusformat',
+      'pe.nama as statusformat_nama',
+      'u.info',
+      'u.modifiedby',
+      trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+      trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+      // Link dirakit per baris, bukan lewat temp table + STRING_AGG: kuncinya
+      // id baris sendiri sehingga tidak ada fan-out, dan temp table lama
+      // mendeklarasikan id sebagai integer padahal id sudah bertipe text.
+      trx.raw(`
+        CASE
+          WHEN u.pengeluaran_nobukti IS NULL OR u.pengeluaran_nobukti = '' THEN NULL
+          ELSE '<a target="_blank" className="link-color" href="/dashboard/penerimaan' || ${tandatanya} || 'pengeluaran_nobukti=' ||
+               u.pengeluaran_nobukti ||
+               '"><HighlightWrapper value="' || u.pengeluaran_nobukti || '" /></a>'
+        END as link
+      `),
+    ];
+  }
+
+  private applyFilters(
+    qb: any,
+    filters: Record<string, any> | undefined,
+    search?: string,
+  ): void {
+    // tglDari/tglSampai bukan kolom — keduanya jadi rentang tglbukti.
+    // 'link' kolom hasil rakitan, tidak bisa jadi predikat.
+    const excludeSearchKeys = ['tglDari', 'tglSampai', 'link'];
+
+    if (filters?.tglDari && filters?.tglSampai) {
+      qb.whereBetween('u.tglbukti', [
+        formatDateToSQL(String(filters.tglDari)),
+        formatDateToSQL(String(filters.tglSampai)),
+      ]);
+    }
+
+    const kolom = (field: string): string | null => {
+      switch (field) {
+        case 'karyawan_nama':
+          return 'k.nama';
+        case 'bank_nama':
+          return 'b.nama';
+        case 'jenisposting_nama':
+          return 'p.text';
+        case 'statusformat_nama':
+          return 'pe.nama';
+        default:
+          return `u.${field}`;
+      }
+    };
+    const kolomTanggal = (field: string) =>
+      field === 'tglbukti' || field === 'tgljatuhtempo'
+        ? "'DD-MM-YYYY'"
+        : field === 'created_at' || field === 'updated_at'
+          ? "'DD-MM-YYYY HH24:MI:SS'"
+          : null;
+
+    const searchFields = Object.keys(filters || {}).filter(
+      (k) => !excludeSearchKeys.includes(k),
+    );
+
+    if (search && searchFields.length > 0) {
+      const sanitized = String(search).trim();
+      qb.where((inner: any) => {
+        searchFields.forEach((field) => {
+          const col = kolom(field);
+          if (!col) return;
+          const fmt = kolomTanggal(field);
+          if (fmt) {
+            inner.orWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [
+              `%${sanitized}%`,
+            ]);
+          } else {
+            inner.orWhere(col, 'ilike', `%${sanitized}%`);
+          }
+        });
+      });
+    }
+
+    Object.entries(filters || {}).forEach(([key, rawValue]) => {
+      if (excludeSearchKeys.includes(key)) return;
+      if (rawValue === null || rawValue === undefined || rawValue === '')
+        return;
+
+      const col = kolom(key);
+      if (!col) return;
+      const value = String(rawValue);
+      const fmt = kolomTanggal(key);
+      if (fmt) {
+        qb.andWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [`%${value}%`]);
+      } else {
+        qb.andWhere(col, 'ilike', `%${value}%`);
+      }
+    });
+  }
+
+  private resolveSortColumn(sortBy: string): string {
+    switch (sortBy) {
+      case 'karyawan_nama':
+        return 'k.nama';
+      case 'bank_nama':
+        return 'b.nama';
+      case 'jenisposting_nama':
+        return 'p.text';
+      case 'statusformat_nama':
+        return 'pe.nama';
+      default:
+        // Fallback wajib: create/update memanggil ini dengan payload yang
+        // kadang tidak membawa sortBy, dan `u.undefined` bikin query gagal.
+        return `u.${sortBy || 'nobukti'}`;
+    }
+  }
+
+  /**
+   * Posisi 1-based baris `id` pada urutan grid — dihitung lewat COUNT, bukan
+   * dengan menarik seluruh baris hasil filter ke memori lalu findIndex.
+   */
+  private async resolvePosition(
+    trx: any,
+    id: string,
+    filters: Record<string, any> | undefined,
+    search: string | undefined,
+    sortBy: string,
+    sortDirection: string,
+  ): Promise<number> {
+    const orderCol = this.resolveSortColumn(sortBy);
+    const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
+
+    const existingData = await this.baseQuery(trx)
+      .select({ posval: orderCol })
+      .where('u.id', id)
+      .modify((qb: any) => this.applyFilters(qb, filters, search))
+      .first();
+    if (!existingData || existingData.posval === null) return 1;
+
+    const resultposition = await this.baseQuery(trx)
+      .count('* as posisi')
+      .where(orderCol, dir === 'desc' ? '>=' : '<=', existingData.posval)
+      .modify((qb: any) => this.applyFilters(qb, filters, search))
+      .first();
+
+    const posisi = Number(resultposition?.posisi ?? 0);
+    return posisi > 0 ? posisi : 1;
+  }
+
+  /**
+   * Halaman + index baris hasil simpan, untuk memposisikan ulang kursor grid.
+   *
+   * `dataIndex` adalah index ABSOLUT 0-based di seluruh daftar terfilter,
+   * BUKAN index di dalam halaman — kontrak yang sama dengan GridBlHeader.
+   * Kegagalan di sini TIDAK boleh menggagalkan simpan yang sudah berhasil.
+   */
+  private async resolveGridPosition(
+    trx: any,
+    id: string,
+    data: any,
+  ): Promise<{ pageNumber: number; dataIndex: number }> {
+    const limit = Number(data?.limit) > 0 ? Number(data.limit) : 50;
+    try {
+      const posisi = await this.resolvePosition(
+        trx,
+        id,
+        data?.filters,
+        data?.search,
+        data?.sortBy,
+        data?.sortDirection,
+      );
+
+      return {
+        pageNumber: Math.ceil(posisi / limit),
+        dataIndex: posisi - 1,
+      };
+    } catch (error) {
+      console.error(
+        `Simpan penerimaan emkl header ${id} berhasil, tetapi posisi grid pasca-simpan gagal dihitung:`,
+        error?.message,
+      );
+      return { pageNumber: 1, dataIndex: 0 };
     }
   }
 
@@ -235,210 +450,255 @@ export class PenerimaanemklheaderService implements OnModuleInit {
     trx: any,
   ) {
     try {
-      let { page, limit } = pagination ?? {};
+      const { page = 1 } = pagination ?? {};
+      // customOffset: offset absolut, dipakai grid saat window pagination harus
+      // mulai dari halaman yang BUKAN kelipatan ukuran window (mis. setelah
+      // simpan, baris baru ada di halaman terakhir dan window digeser mundur
+      // supaya tidak cuma berisi satu baris).
+      const customOffset = pagination?.customOffset;
+      let limit = pagination?.limit ?? 0;
 
-      page = page ?? 1;
-      limit = limit ?? 0;
+      const sortBy = sort?.sortBy || 'nobukti';
+      const sortDirection =
+        sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
+      const safeFilters = filters || {};
+
+      // Count IKUT difilter. Versi lama menghitung seluruh isi tabel
+      // (count tanpa where), sehingga totalItems & totalPages salah begitu
+      // ada filter/pencarian/periode — grid merasa masih ada halaman lain.
+      const countResult = await this.baseQuery(trx)
+        .count('u.id as total')
+        .modify((qb: any) => this.applyFilters(qb, safeFilters, search))
+        .first();
+      const total = Number(countResult?.total ?? 0);
 
       if (isLookUp) {
-        const acoCountResult = await trx(this.tableName)
-          .count('id as total')
-          .first();
-
-        const acoCount = acoCountResult?.total || 0;
-
-        if (Number(acoCount) > 500) {
-          return { data: { type: 'json' } };
-        } else {
-          limit = 0;
+        // Hasil lookup > 500 baris: jangan tarik semuanya, biarkan komponen
+        // LookUp beralih ke pencarian server-side.
+        if (total > 500) {
+          return {
+            data: [],
+            type: 'json',
+            total,
+            pagination: {
+              currentPage: 1,
+              totalPages: 0,
+              totalItems: total,
+              itemsPerPage: 0,
+            },
+          };
         }
+        limit = 0; // <= 500: kirim seluruh baris, difilter di client.
       }
-      const tempUrl = `temp_url_${Math.random().toString(36).substring(2, 8)}`;
 
-      await trx.schema.createTable(tempUrl, (t) => {
-        t.integer('id').nullable();
-        t.string('pengeluaran_nobukti').nullable();
-        t.text('link').nullable();
-      });
-      const url = 'penerimaan';
+      const query = this.baseQuery(trx).select(this.selectColumns(trx));
+      query.modify((qb: any) => this.applyFilters(qb, safeFilters, search));
 
-      await trx(tempUrl).insert(
-        trx
-          .select(
-            'u.id',
-            'u.pengeluaran_nobukti',
-            trx.raw(`
-              STRING_AGG(
-                '<a target="_blank" className="link-color" href="/dashboard/${url}' || ${tandatanya} || 'pengeluaran_nobukti=' || u.pengeluaran_nobukti || '">' ||
-                '<HighlightWrapper value="' || u.pengeluaran_nobukti || '" />' ||
-                '</a>', ','
-              ) AS link
-            `),
-          )
-          .from(this.tableName + ' as u')
-          .groupBy('u.id', 'u.pengeluaran_nobukti'),
-      );
-      const query = trx(`${this.tableName} as u`)
-        .select([
-          'u.id as id',
-          'u.nobukti', // nobukti (nvarchar(100))
-          trx.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
-          trx.raw("TO_CHAR(u.tgljatuhtempo, 'DD-MM-YYYY') as tgljatuhtempo"),
-          'u.keterangan', // keterangan (text)
-          'u.karyawan_id', // keterangan (text)
-          'k.nama as karyawan_nama',
-          'p.text as jenisposting_nama',
-          'u.jenisposting', // keterangan (text)
-          'u.bank_id', // keterangan (text)
-          'b.nama as bank_nama',
-          'u.nowarkat', // keterangan (text)
-          'u.penerimaan_nobukti', // keterangan (text)
-          'u.pengeluaran_nobukti', // keterangan (text)
-          'u.hutang_nobukti', // keterangan (text)
-          'pe.nama as statusformat_nama',
-          'u.statusformat', // bank_id (integer)
-          'u.info', // info (text)
-          'u.modifiedby', // modifiedby (varchar(200))
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"), // created_at (datetime)
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"), // updated_at (datetime)
-          'tempUrl.link',
-        ])
-        .leftJoin('karyawan as k', 'u.karyawan_id', 'k.id')
-        .leftJoin('parameter as p', 'u.jenisposting', 'p.id')
-        .leftJoin('bank as b', 'u.bank_id', 'b.id')
-        .leftJoin('penerimaanemkl as pe', 'u.statusformat', 'pe.format')
-        .innerJoin(trx.raw(`${tempUrl} as tempUrl`), 'u.id', 'tempUrl.id');
-
-      if (filters?.tglDari && filters?.tglSampai) {
-        // Mengonversi tglDari dan tglSampai ke format yang diterima SQL (YYYY-MM-DD)
-        const tglDariFormatted = formatDateToSQL(String(filters?.tglDari)); // Fungsi untuk format
-        const tglSampaiFormatted = formatDateToSQL(String(filters?.tglSampai));
-
-        // Menggunakan whereBetween dengan tanggal yang sudah diformat
-        query.whereBetween('u.tglbukti', [
-          tglDariFormatted,
-          tglSampaiFormatted,
-        ]);
+      const orderCol = this.resolveSortColumn(sortBy);
+      query.orderBy(orderCol, sortDirection);
+      // Tiebreaker: tanpa urutan total, offset/limit bisa memulangkan baris
+      // yang sama di dua halaman berbeda saat grid menggeser window.
+      if (orderCol !== 'u.id') {
+        query.orderBy('u.id', 'asc');
       }
-      const excludeSearchKeys = ['tglDari', 'tglSampai'];
+
       if (limit > 0) {
-        const offset = (page - 1) * limit;
-        query.limit(limit).offset(offset);
-      }
-      const searchFields = Object.keys(filters || {}).filter(
-        (k) => !excludeSearchKeys.includes(k) && filters![k],
-      );
-      if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
-
-        query.where((qb) => {
-          searchFields.forEach((field) => {
-            qb.orWhere(`u.${field}`, 'like', `%${sanitized}%`);
-          });
-        });
-      }
-
-      if (filters) {
-        for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
-
-          // Menambahkan pengecualian untuk 'tglDari' dan 'tglSampai'
-          if (key === 'tglDari' || key === 'tglSampai') {
-            continue; // Lewati filter jika key adalah 'tglDari' atau 'tglSampai'
-          }
-
-          if (value) {
-            if (
-              key === 'created_at' ||
-              key === 'updated_at' ||
-              key === 'tglbukti' ||
-              key === 'tgljatuhtempo'
-            ) {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
-            } else if (key === 'karyawan_nama') {
-              query.andWhere('k.nama', 'like', `%${sanitizedValue}%`);
-            } else if (key === 'bank_nama') {
-              query.andWhere('b.nama', 'like', `%${sanitizedValue}%`);
-            } else {
-              query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
-            }
-          }
-        }
-      }
-
-      const result = await trx(this.tableName).count('id as total').first();
-      const total = result?.total as number;
-      const totalPages = Math.ceil(total / limit);
-
-      if (sort?.sortBy && sort?.sortDirection) {
-        query.orderBy(sort.sortBy, sort.sortDirection);
+        const offset =
+          typeof customOffset === 'number' && customOffset >= 0
+            ? customOffset
+            : (page - 1) * limit;
+        query.offset(offset).limit(limit);
       }
 
       const data = await query;
-
-      const responseType = Number(total) > 500 ? 'json' : 'local';
+      const totalPages = limit > 0 ? Math.ceil(total / limit) : 1;
+      const responseType = total > 500 ? 'json' : 'local';
 
       return {
-        data: data,
+        data,
         type: responseType,
         total,
         pagination: {
-          currentPage: page,
-          totalPages: totalPages,
+          currentPage: Number(page),
+          totalPages,
           totalItems: total,
-          itemsPerPage: limit,
+          itemsPerPage: limit > 0 ? limit : total,
         },
       };
     } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
+      console.error('Error to findAll Penerimaan Emkl Header', error);
+      throw new InternalServerErrorException('Failed to fetch data');
     }
   }
 
   async findOne(id: string, trx: any) {
     try {
-      const query = trx(`${this.tableName} as u`)
-        .select([
-          'u.id as id',
-          'u.nobukti', // nobukti (nvarchar(100))
-          trx.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
-          trx.raw("TO_CHAR(u.tgljatuhtempo, 'DD-MM-YYYY') as tgljatuhtempo"),
-          'u.keterangan', // keterangan (text)
-          'u.karyawan_id', // keterangan (text)
-          'k.nama as karyawan_nama',
-          'p.text as jenisposting_nama',
-          'u.jenisposting', // keterangan (text)
-          'u.bank_id', // keterangan (text)
-          'b.nama as bank_nama',
-          'u.nowarkat', // keterangan (text)
-          'u.pengeluaran_nobukti', // keterangan (text)
-          'u.penerimaan_nobukti', // keterangan (text)
-          'u.hutang_nobukti', // keterangan (text)
-          'pe.nama as statusformat_nama',
-          'u.statusformat', // bank_id (integer)
-          'u.info', // info (text)
-          'u.modifiedby', // modifiedby (varchar(200))
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"), // created_at (datetime)
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"), // updated_at (datetime)
-        ])
-        .leftJoin('karyawan as k', 'u.karyawan_id', 'k.id')
-        .leftJoin('parameter as p', 'u.jenisposting', 'p.id')
-        .leftJoin('bank as b', 'u.bank_id', 'b.id')
-        .leftJoin('pengeluaranemkl as pe', 'u.statusformat', 'pe.format')
+      // Memakai baseQuery/selectColumns yang sama dengan findAll: versi lama
+      // menyalin join-nya sendiri, ikut membawa join parameter yang gagal
+      // (bigint = text) dan menjoin `pengeluaranemkl` — tabel modul lain.
+      const data = await this.baseQuery(trx)
+        .select(this.selectColumns(trx))
         .where('u.id', id);
-
-      const data = await query;
 
       return {
         data: data,
       };
     } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
+      console.error('Error fetching data penerimaan emkl header by id:', error);
+      throw new InternalServerErrorException(
+        'Failed to fetch data penerimaan emkl header by id',
+      );
     }
+  }
+
+  // ─── Export Excel (background job) ─────────────────────────────────────────
+
+  private readonly EXPORT_COLUMNS = [
+    'u.nobukti',
+    'u.keterangan',
+    'u.nowarkat',
+    'u.penerimaan_nobukti',
+    'u.pengeluaran_nobukti',
+    'u.hutang_nobukti',
+    'u.modifiedby',
+  ];
+
+  buildExportQuery(
+    {
+      search,
+      filters,
+      sort,
+    }: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    db: any,
+  ) {
+    const sortBy = sort?.sortBy || 'nobukti';
+    const sortDirection =
+      sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
+
+    const query = this.baseQuery(db)
+      .select([
+        ...this.EXPORT_COLUMNS,
+        'k.nama as karyawan_nama',
+        'b.nama as bank_nama',
+        'pe.nama as statusformat_nama',
+        db.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
+        db.raw("TO_CHAR(u.tgljatuhtempo, 'DD-MM-YYYY') as tgljatuhtempo"),
+        db.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+        db.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+      ])
+      .modify((qb: any) => this.applyFilters(qb, filters, search));
+
+    const orderCol = this.resolveSortColumn(sortBy);
+    query.orderBy(orderCol, sortDirection);
+    if (orderCol !== 'u.id') {
+      query.orderBy('u.id', 'asc');
+    }
+
+    return query;
+  }
+
+  async countExportRows(
+    { search, filters }: Pick<FindAllParams, 'search' | 'filters'>,
+    db: any,
+  ): Promise<number> {
+    const result = await this.baseQuery(db)
+      .count('u.id as total')
+      .modify((qb: any) => this.applyFilters(qb, filters, search))
+      .first();
+
+    return Number(result?.total ?? 0);
+  }
+
+  readonly exportSheet = {
+    sheetName: 'Data Export',
+    titleLines: [
+      'PT. TRANSPORINDO AGUNG SEJAHTERA',
+      'LAPORAN PENERIMAAN EMKL',
+      'Data Export',
+    ],
+    headers: [
+      'NO.',
+      'NO BUKTI',
+      'TGL BUKTI',
+      'TGL JATUH TEMPO',
+      'BANK',
+      'KARYAWAN',
+      'KETERANGAN',
+      'NO WARKAT',
+      'NO BUKTI PENERIMAAN',
+      'NO BUKTI PENGELUARAN',
+      'NO BUKTI HUTANG',
+      'MODIFIED BY',
+      'CREATED AT',
+      'UPDATED AT',
+    ],
+    columnWidths: [5, 25, 15, 18, 20, 25, 35, 18, 25, 25, 25, 20, 22, 22],
+    mapRow: (row: any, rowNumber: number) => [
+      rowNumber,
+      row.nobukti,
+      row.tglbukti,
+      row.tgljatuhtempo,
+      row.bank_nama,
+      row.karyawan_nama,
+      row.keterangan,
+      row.nowarkat,
+      row.penerimaan_nobukti,
+      row.pengeluaran_nobukti,
+      row.hutang_nobukti,
+      row.modifiedby,
+      row.created_at,
+      row.updated_at,
+    ],
+  };
+
+  /**
+   * Dataset cetakan: header + detail-nya, dirakit di BACKEND lalu dipakai
+   * ReportJobService untuk merender .mrt. Frontend hanya mengirim id.
+   */
+  async loadReportData(
+    id: string,
+    { username, judullaporan }: { username: string; judullaporan?: string },
+    trx: any,
+  ): Promise<Record<string, any[]>> {
+    const result = await this.findOne(id, trx);
+    const header = Array.isArray(result?.data) ? result.data : [];
+
+    if (!header.length) {
+      return { data: [], detail: [] };
+    }
+
+    const detailRes = await this.penerimaanemkldetailService.findAll(
+      {
+        search: undefined,
+        filters: { nobukti: header[0].nobukti },
+        sort: { sortBy: 'id', sortDirection: 'asc' },
+      } as any,
+      trx,
+    );
+    const detail = detailRes?.data ?? [];
+
+    const totalNominal = detail.reduce(
+      (sum: number, item: any) => sum + Number(item.nominal || 0),
+      0,
+    );
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const tglcetak =
+      `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
+      `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    return {
+      data: header.map((row: any) => ({
+        ...row,
+        judullaporan: judullaporan ?? 'PT. TRANSPORINDO AGUNG SEJAHTERA',
+        usercetak: username,
+        tglcetak,
+        terbilang: numberToTerbilang(totalNominal),
+        judul: 'PENERIMAAN EMKL',
+      })),
+      detail,
+    };
   }
 
   async update(id: any, data: any, trx: any) {
@@ -454,6 +714,7 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         relasi_nama,
         jenisposting_nama,
         coakredit,
+        coaproses,
         pengeluaran_nobukti,
         format,
         statusformat_nama,
@@ -486,12 +747,18 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         .where('nobukti', existingData.penerimaan_nobukti)
         .first();
       const hasChanges = this.utilsService.hasChanges(insertData, existingData);
+      // penerimaan_nobukti & nobukti dibuang dari insertData saat destructure,
+      // jadi nilainya HARUS diambil dari baris lama. Memakai
+      // insertData.penerimaan_nobukti di sini membuat seluruh rantai posting
+      // menerima undefined.
+      const penerimaanNobuktiLama = existingData.penerimaan_nobukti;
       const requestPenerimaan = {
-        nobukti: insertData.penerimaan_nobukti,
+        nobukti: penerimaanNobuktiLama,
         tglbukti: insertData.tglbukti,
         keterangan: insertData.keterangan,
         bank_id: insertData.bank_id,
         nowarkat: insertData.nowarkat,
+        modifiedby: insertData.modifiedby,
       };
 
       const penerimaanDetails = details.map((detail: any) => {
@@ -500,8 +767,10 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           ...rest,
           id: '0',
           coa: coakredit,
-          penerimaanemklheader_nobukti: insertData.penerimaan_nobukti,
-          nobukti: insertData.penerimaan_nobukti,
+          // FK-nya ke penerimaanemklheader(nobukti): yang benar nobukti header
+          // INI, bukan nobukti penerimaan induk.
+          penerimaanemklheader_nobukti: existingData.nobukti,
+          nobukti: penerimaanNobuktiLama,
           modifiedby: data.modifiedby,
         };
       });
@@ -522,13 +791,16 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       }
       if (details.length > 0) {
         const detailsWithNobukti = details.map((detail: any) => {
-          const { id, ...rest } = detail;
+          const { nobukti, ...rest } = detail;
 
           return {
             ...rest,
-            id: '0',
-            nobukti: insertData.nobukti, // Inject nobukti into each detail
-            pengeluaranemkl_nobukti: detail.nobukti,
+            // id ASLI dipertahankan (bl-header: `id: detail.id || 0`). Memaksa
+            // '0' membuat setiap edit menghapus lalu menyisipkan ulang seluruh
+            // detail, sehingga id dan jejaknya hilang.
+            id: detail.id ?? '0',
+            nobukti: existingData.nobukti,
+            pengeluaranemkl_nobukti: nobukti ?? detail.pengeluaranemkl_nobukti,
             modifiedby: insertData.modifiedby,
           };
         });
@@ -540,45 +812,25 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           trx,
         );
       }
-      const { data: filteredItems } = await this.findAll(
+      const { pageNumber, dataIndex } = await this.resolveGridPosition(
+        trx,
+        id,
         {
           search,
           filters,
-          pagination: { page, limit: 0 },
-          sort: { sortBy, sortDirection },
-          isLookUp: false, // Set based on your requirement (e.g., lookup flag)
+          sortBy,
+          sortDirection,
+          limit,
         },
-        trx,
-      );
-
-      // Cari index item baru di hasil yang sudah difilter
-      let itemIndex = filteredItems.findIndex(
-        (item) => String(item.id) === String(id),
-      );
-
-      if (itemIndex === -1) {
-        itemIndex = 0;
-      }
-
-      const pageNumber = Math.floor(itemIndex / limit) + 1;
-      const endIndex = pageNumber * limit;
-
-      // Ambil data hingga halaman yang mencakup item baru
-      const limitedItems = filteredItems.slice(0, endIndex);
-
-      // Simpan ke Redis
-      await this.redisService.set(
-        `${this.tableName}-allItems`,
-        JSON.stringify(limitedItems),
       );
 
       await this.logTrailService.create(
         {
           namatabel: this.tableName,
-          postingdari: `ADD PENGELUARAN EMKL HEADER`,
+          postingdari: `EDIT PENERIMAAN EMKL HEADER`,
           idtrans: id,
           nobuktitrans: id,
-          aksi: 'ADD',
+          aksi: 'EDIT',
           datajson: JSON.stringify(data),
           modifiedby: insertData.modifiedby,
         },
@@ -586,12 +838,12 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       );
 
       return {
-        updatedItem: {
+        updatedData: {
           id,
           ...data,
         },
         pageNumber,
-        itemIndex,
+        dataIndex,
       };
     } catch (error) {
       console.log(error);
@@ -601,35 +853,69 @@ export class PenerimaanemklheaderService implements OnModuleInit {
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
-      const deletedData = await this.utilsService.lockAndDestroy(
-        id,
-        this.tableName,
-        'id',
-        trx,
-      );
+      // URUTAN PENTING. penerimaandetail menunjuk nobukti header ini lewat
+      // FK tanpa ON DELETE, jadi penerimaan induk harus dihapus lebih dulu;
+      // menghapus header dulu selalu ditolak Postgres (23503).
+      const existingData = await trx(this.tableName)
+        .select('penerimaan_nobukti')
+        .where('id', id)
+        .first();
+
+      if (existingData?.penerimaan_nobukti) {
+        const dataPenerimaan = await trx('penerimaanheader')
+          .where('nobukti', existingData.penerimaan_nobukti)
+          .first();
+        if (dataPenerimaan) {
+          // FK-nya saling silang: header ini menunjuk penerimaanheader,
+          // sementara penerimaandetail menunjuk nobukti header ini. Tautannya
+          // dilepas dulu supaya salah satu sisi bisa dihapus.
+          await trx(this.tableName)
+            .where('id', id)
+            .update({ penerimaan_nobukti: null });
+          await this.penerimaanheaderService.delete(
+            dataPenerimaan.id,
+            trx,
+            modifiedby,
+          );
+        }
+      }
+
       const deletedDataDetail = await this.utilsService.lockAndDestroy(
         id,
         'penerimaanemkldetail',
         'penerimaanemklheader_id',
         trx,
       );
-      const dataPenerimaan = await trx('penerimaanheader')
-        .where('nobukti', deletedDataDetail.penerimaan_nobukti)
-        .first();
-      await this.penerimaanheaderService.delete(
-        dataPenerimaan.id,
+      const deletedData = await this.utilsService.lockAndDestroy(
+        id,
+        this.tableName,
+        'id',
         trx,
-        modifiedby,
       );
+
+      if (deletedDataDetail) {
+        await this.logTrailService.create(
+          {
+            namatabel: 'penerimaanemkldetail',
+            postingdari: 'DELETE PENERIMAAN EMKL DETAIL',
+            idtrans: deletedDataDetail.id,
+            nobuktitrans: deletedDataDetail.id,
+            aksi: 'DELETE',
+            datajson: JSON.stringify(deletedDataDetail),
+            modifiedby: modifiedby,
+          },
+          trx,
+        );
+      }
 
       await this.logTrailService.create(
         {
           namatabel: this.tableName,
-          postingdari: 'DELETE PENERIMAAN EMKL DETAIL',
-          idtrans: deletedDataDetail.id,
-          nobuktitrans: deletedDataDetail.id,
+          postingdari: 'DELETE PENERIMAAN EMKL HEADER',
+          idtrans: id,
+          nobuktitrans: id,
           aksi: 'DELETE',
-          datajson: JSON.stringify(deletedDataDetail),
+          datajson: JSON.stringify(deletedData),
           modifiedby: modifiedby,
         },
         trx,
@@ -983,14 +1269,47 @@ export class PenerimaanemklheaderService implements OnModuleInit {
 
         return forceEdit;
       } else if (aksi === 'DELETE') {
-        const validasi = await this.globalService.checkUsed(
-          'pengembalianjurnalumumdetail',
-          'jurnalumum_nobukti',
-          value,
+        // nobukti header dipakai lewat FK oleh penerimaandetail
+        // (penerimaanemklheader_nobukti) dan pengeluaranemkldetail
+        // (penerimaanemkl_nobukti), keduanya ON DELETE NO ACTION. Tanpa
+        // penjagaan ini DELETE-nya ditolak Postgres (23503) dan user cuma
+        // melihat 500 tanpa tahu sebabnya.
+        const data = await trx(this.tableName)
+          .select('nobukti', 'penerimaan_nobukti')
+          .where('id', value)
+          .first();
+
+        if (!data?.nobukti) {
+          return { status: 'success', message: 'Data aman untuk dihapus.' };
+        }
+
+        // penerimaandetail dari penerimaan induk header INI ikut terhapus
+        // bersama headernya, jadi bukan penghalang — kalau ikut dihitung,
+        // setiap baris baru langsung jadi "tidak boleh dihapus".
+        const dipakaiPenerimaan = await trx('penerimaandetail')
+          .where('penerimaanemklheader_nobukti', data.nobukti)
+          .modify((qb: any) => {
+            if (data.penerimaan_nobukti) {
+              qb.whereNot('nobukti', data.penerimaan_nobukti);
+            }
+          })
+          .first();
+        if (dipakaiPenerimaan) {
+          return {
+            tableName: 'penerimaandetail',
+            fieldName: 'penerimaanemklheader_nobukti',
+            fieldValue: data.nobukti,
+            status: 'failed',
+            message: `Data ini tidak diizinkan untuk dihapus.`,
+          };
+        }
+
+        return await this.globalService.checkUsed(
+          'pengeluaranemkldetail',
+          'penerimaanemkl_nobukti',
+          data.nobukti,
           trx,
         );
-
-        return validasi;
       }
     } catch (error) {
       console.error('Error di checkValidasi:', error);

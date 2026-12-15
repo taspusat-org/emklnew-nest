@@ -221,6 +221,30 @@ export class ShippingInstructionService {
     );
   }
 
+  private baseQuery(trx: any) {
+    return trx(`${this.viewName} as u`);
+  }
+
+  private selectColumns(trx: any) {
+    return [
+      'u.id',
+      'u.nobukti',
+      trx.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
+      'u.schedule_id',
+      'u.modifiedby',
+      trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+      trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+      'u.voyberangkat',
+      'u.pelayaran_id',
+      'u.pelayaran_nama',
+      'u.kapal_id',
+      'u.kapal_nama',
+      trx.raw("TO_CHAR(u.tglberangkat, 'DD-MM-YYYY') as tglberangkat"),
+      'u.tujuankapal_id',
+      'u.tujuankapal_nama',
+    ];
+  }
+
   /** Kolom ORDER BY yang dipakai grid, dipetakan dari sortBy yang dikirim UI. */
   private resolveSortColumn(sortBy?: string): string {
     switch (sortBy) {
@@ -255,14 +279,14 @@ export class ShippingInstructionService {
     const orderCol = this.resolveSortColumn(sortBy);
     const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
 
-    const existingData = await trx(`${this.viewName} as u`)
+    const existingData = await this.baseQuery(trx)
       .select({ posval: orderCol })
       .where('u.id', id)
       .modify((qb: any) => this.applyFilters(qb, filters, search))
       .first();
     if (!existingData || existingData.posval === null) return 1;
 
-    const resultposition = await trx(`${this.viewName} as u`)
+    const resultposition = await this.baseQuery(trx)
       .count('* as posisi')
       .where(orderCol, dir === 'desc' ? '>=' : '<=', existingData.posval)
       .modify((qb: any) => this.applyFilters(qb, filters, search))
@@ -275,10 +299,11 @@ export class ShippingInstructionService {
   /**
    * Halaman + index baris hasil simpan, untuk memposisikan ulang kursor grid.
    *
-   * `dataIndex` adalah index DI DALAM halamannya, bukan index global: grid
-   * menghitung `rowIdxInWindow = (pageNumber - logicalStartPage) * limit +
-   * dataIndex`, jadi mengirim index global membuat baris ter-highlight melompat
-   * sejauh satu halaman ekstra untuk setiap halaman setelah yang pertama.
+   * `dataIndex` di sini adalah index ABSOLUT 0-based di seluruh daftar
+   * terfilter — BUKAN index di dalam halaman. Itu kontrak yang dipakai
+   * GridShippingInstruction (lihat komentar di onSuccess-nya, yang menghitung
+   * `absoluteIndex - (logicalStartPage - 1) * limit`), sama dengan
+   * GridBlHeader.
    *
    * Kegagalan di sini TIDAK boleh menggagalkan simpan yang sudah berhasil —
    * ini cuma soal posisi kursor.
@@ -302,7 +327,7 @@ export class ShippingInstructionService {
 
       return {
         pageNumber: Math.ceil(posisi / limit),
-        dataIndex: (posisi - 1) % limit,
+        dataIndex: posisi - 1,
       };
     } catch (error) {
       this.logger.warn(
@@ -387,9 +412,14 @@ export class ShippingInstructionService {
     trx: any,
   ) {
     try {
-      let { page, limit } = pagination ?? {};
-      page = page ?? 1;
-      limit = limit ?? 0;
+      const { page = 1 } = pagination ?? {};
+      // customOffset: offset absolut, dipakai grid saat window pagination harus
+      // mulai dari halaman yang BUKAN kelipatan ukuran window (mis. setelah
+      // simpan, baris baru ada di halaman terakhir dan window digeser mundur
+      // supaya tidak cuma berisi satu baris). Tanpa ini offset selalu
+      // (page - 1) * limit sehingga awal window terkunci ke kelipatan saja.
+      const customOffset = pagination?.customOffset;
+      let limit = pagination?.limit ?? 0;
 
       const sortBy = sort?.sortBy || 'nobukti';
       const sortDirection =
@@ -402,30 +432,32 @@ export class ShippingInstructionService {
       // idx_shippinginstructionheader_tglbukti dan membuang LEFT JOIN
       // schedulekapal yang tidak dirujuk. Jumlahnya sama — id NOT NULL dan ada
       // di sisi FROM view, bukan sisi yang di-LEFT JOIN.
-      const countResult = await trx(`${this.viewName} as u`)
+      const countResult = await this.baseQuery(trx)
         .count('* as total')
         .modify((qb: any) => this.applyFilters(qb, filters, search))
         .first();
       const total = Number(countResult?.total ?? 0);
 
-      const query = trx(`${this.viewName} as u`).select([
-        'u.id',
-        'u.nobukti',
-        trx.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
-        'u.schedule_id',
-        'u.modifiedby',
-        trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-        trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-        'u.voyberangkat',
-        'u.pelayaran_id',
-        'u.pelayaran_nama',
-        'u.kapal_id',
-        'u.kapal_nama',
-        trx.raw("TO_CHAR(u.tglberangkat, 'DD-MM-YYYY') as tglberangkat"),
-        'u.tujuankapal_id',
-        'u.tujuankapal_nama',
-      ]);
+      if (isLookUp) {
+        // Hasil lookup > 500 baris: jangan tarik semuanya, biarkan komponen
+        // LookUp beralih ke pencarian server-side.
+        if (total > 500) {
+          return {
+            data: [],
+            type: 'json',
+            total,
+            pagination: {
+              currentPage: 1,
+              totalPages: 0,
+              totalItems: total,
+              itemsPerPage: 0,
+            },
+          };
+        }
+        limit = 0; // <= 500: kirim seluruh baris, difilter di client.
+      }
 
+      const query = this.baseQuery(trx).select(this.selectColumns(trx));
       query.modify((qb: any) => this.applyFilters(qb, filters, search));
 
       const orderCol = this.resolveSortColumn(sortBy);
@@ -433,13 +465,17 @@ export class ShippingInstructionService {
       // Urutan HARUS total/deterministik. Kolom seperti pelayaran_nama atau
       // tglbukti penuh baris kembar; tanpa tiebreaker unik, dua request dengan
       // OFFSET berbeda bisa memulangkan baris yang sama dua kali (atau
-      // melewatkannya) saat grid menggeser window. nobukti unik di tabel ini.
-      if (orderCol !== 'u.nobukti') {
-        query.orderBy('u.nobukti', 'asc');
+      // melewatkannya) saat grid menggeser window.
+      if (orderCol !== 'u.id') {
+        query.orderBy('u.id', 'asc');
       }
 
       if (limit > 0) {
-        query.limit(limit).offset((page - 1) * limit);
+        const offset =
+          typeof customOffset === 'number' && customOffset >= 0
+            ? customOffset
+            : (page - 1) * limit;
+        query.offset(offset).limit(limit);
       }
 
       const data = await query;
@@ -459,7 +495,7 @@ export class ShippingInstructionService {
       };
     } catch (error) {
       console.error('Error to findAll Shipping Instruction', error);
-      throw new Error(error);
+      throw new InternalServerErrorException('Failed to fetch data');
     }
   }
 
@@ -729,18 +765,28 @@ export class ShippingInstructionService {
 
         return forceEdit;
       } else if (aksi === 'DELETE') {
-        // const validasi = await this.globalService.checkUsed(
-        //   'akunpusat',
-        //   'type_id',
-        //   value,
-        //   trx,
-        // );
-        // return validasi;
+        // nobukti SI dipakai blheader lewat FK
+        // FK_blheader_shippinginstruction_nobukti_shippinginstructionhead.
+        // Tanpa penjagaan ini DELETE-nya ditolak Postgres (23503) dan user
+        // cuma melihat 500 'Failed to delete data' tanpa tahu sebabnya.
+        const data = await trx(this.tableName)
+          .select('nobukti')
+          .where('id', value)
+          .first();
 
-        return {
-          status: 'success',
-          message: 'Data aman untuk dihapus.',
-        };
+        if (!data?.nobukti) {
+          return {
+            status: 'success',
+            message: 'Data aman untuk dihapus.',
+          };
+        }
+
+        return await this.globalService.checkUsed(
+          'blheader',
+          'shippinginstruction_nobukti',
+          data.nobukti,
+          trx,
+        );
       }
     } catch (error) {
       console.error('Error di checkValidasi:', error);
@@ -1014,6 +1060,95 @@ export class ShippingInstructionService {
       row.updated_at,
     ],
   };
+
+  /**
+   * Dataset cetakan LaporanShippingInstruction.mrt: header (`data`), satu
+   * baris per rincian (`detail`), dan rincian mentah (`detail_rincian`).
+   * Perakitannya dulu ada di controller; dipindah ke service supaya sama
+   * dengan BlHeaderService.loadReportData dan bisa diuji tanpa HTTP.
+   */
+  async loadReportData(
+    id: string,
+    {
+      username,
+      judullaporan,
+      cabang,
+      pelabuhan,
+    }: {
+      username: string;
+      judullaporan?: string;
+      cabang?: string;
+      pelabuhan?: string;
+    },
+    trx: any,
+  ): Promise<Record<string, any[]>> {
+    const result = await this.findOne(id, trx);
+
+    const header = Array.isArray(result?.data?.header)
+      ? result.data.header
+      : [];
+    const detail = Array.isArray(result?.data?.detail)
+      ? result.data.detail
+      : [];
+
+    if (!header.length) {
+      return { data: [], detail: [], detail_rincian: [] };
+    }
+
+    // relationId: kunci yang dipakai template .mrt untuk menyambungkan
+    // detail_rincian ke detail induknya.
+    const rincianRows: any[] = [];
+    for (const item of detail) {
+      for (const rincian of item.rincian ?? []) {
+        rincianRows.push({ ...rincian, relationId: item.id });
+      }
+    }
+
+    // Satu baris per rincian, kolom detail induknya ikut diulang — bentuk
+    // yang sama dengan yang dipakai template .mrt. Detail tanpa rincian
+    // tetap ikut satu baris supaya tidak hilang dari cetakan.
+    const detailRows = detail.flatMap((item: any) => {
+      const milik = rincianRows.filter((r) => r.relationId === item.id);
+      if (!milik.length) return [item];
+
+      return milik.map((rincian: any) => ({
+        ...item,
+        rincian_id: rincian.id,
+        rincian_comodity: rincian.comodity,
+        rincian_keterangan: rincian.keterangan,
+        rincian_nocontainer: rincian.nocontainer,
+        rincian_noseal: rincian.noseal,
+        rincian_orderan_muatan: rincian.orderanmuatan_nobukti,
+        rincian_shipper_nama: rincian.shipper_nama,
+        rincian_shippinginstructiondetail_id:
+          rincian.shippinginstructiondetail_id,
+        rincian_shippinginstructiondetail_nobukti:
+          rincian.shippinginstructiondetail_nobukti,
+      }));
+    });
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const tglcetak =
+      `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
+      `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    // Kolom tambahan di bawah dipakai header template .mrt.
+    return {
+      data: header.map((row: any) => ({
+        ...row,
+        judullaporan: judullaporan ?? 'PT. TRANSPORINDO AGUNG SEJAHTERA',
+        usercetak: username,
+        tglcetak,
+        judul: 'EKSPEDISI MUATAN KAPAL LAUT',
+        judul2: 'SHIPPING INSTRUCTION',
+        cabang,
+        pelabuhan,
+      })),
+      detail: detailRows,
+      detail_rincian: rincianRows,
+    };
+  }
 
   async exportToExcel(data: any, id: any) {
     const workbook = new Workbook();

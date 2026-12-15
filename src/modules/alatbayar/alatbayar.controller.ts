@@ -201,7 +201,7 @@ export class AlatbayarController {
         throw error;
       }
 
-      throw new InternalServerErrorException('Failed to delete alat bayar');
+      throw new InternalServerErrorException('Failstied to delete alat bayar');
     }
   }
 

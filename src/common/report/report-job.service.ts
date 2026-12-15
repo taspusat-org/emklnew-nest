@@ -1,15 +1,48 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { requestContext } from '../context/request-context';
-import { ReportJobStore } from './report-job.store';
+import {
+  buildDoneExtras,
+  type ReportJob,
+  ReportJobStore,
+} from './report-job.store';
 import { ReportGateway } from './report.gateway';
-import { ReportPdfService } from './report-pdf.service';
+import { ReportPdfService, type TextModeOptions } from './report-pdf.service';
 
 export interface StartReportJobOptions {
   mrtName: string;
   loadData: () => Promise<any[] | Record<string, any[]>>;
   tableName?: string;
   filename?: string;
+  /**
+   * Setelan cetak text-mode, hanya kalau modulnya memang beda dari
+   * TEXT_MODE_DEFAULTS. Template TEXT-nya sendiri TIDAK disebut di sini —
+   * diturunkan dari `mrtName` lewat textMrtNameFor.
+   */
+  textModeOptions?: TextModeOptions;
+}
+
+/**
+ * Nama template text-mode menurut konvensi: akhiran GRAFIS ditukar TEXT, dan
+ * template tanpa akhiran itu cukup ditambahi TEXT sebelum ekstensinya.
+ *
+ *   LaporanKasGantung.mrt       -> LaporanKasGantungTEXT.mrt
+ *   LaporanHutangGRAFIS.mrt     -> LaporanHutangTEXT.mrt
+ *
+ * Inti dari "tinggal pakai": modul tidak mendaftarkan apa pun. Begitu file
+ * TEXT-nya ditaruh di folder `reports`, text mode hidup dengan sendirinya.
+ */
+/**
+ * Designer template hanya tersedia di luar production. Dipakai memutuskan
+ * apakah dataset job ikut disimpan — di production tidak ada yang menyimpan
+ * data bisnis di memori hanya untuk alat developer.
+ */
+export const DESIGNER_ENABLED = process.env.NODE_ENV !== 'production';
+
+export function textMrtNameFor(graphicMrt: string): string {
+  const base = graphicMrt.replace(/\.mrt$/i, '');
+  if (/TEXT$/i.test(base)) return `${base}.mrt`;
+  return `${base.replace(/GRAFIS$/i, '')}TEXT.mrt`;
 }
 
 @Injectable()
@@ -163,13 +196,64 @@ export class ReportJobService {
         clearInterval(pdfTicker);
       }
 
-      this.jobStore.set(jobId, {
+      // Text mode: kalau template <nama>TEXT.mrt ada, render juga jadi PDF
+      // pratinjau + byte ESC/P. Kegagalannya TIDAK membatalkan laporan —
+      // PDF grafisnya tetap tampil, cuma tab Text Mode yang tidak muncul.
+      const textMrt = textMrtNameFor(options.mrtName);
+      let artifacts: ReportJob['artifacts'];
+      let paper: { widthMm: number; heightMm: number } | null = null;
+      let setelanText: { linesPerPage: number; cpi: number } | null = null;
+
+      if (this.reportPdf.templateExists(textMrt)) {
+        try {
+          const hasil = await this.reportPdf.generateTextMode(
+            tables,
+            textMrt,
+            options.textModeOptions,
+          );
+          paper = hasil.paper;
+          setelanText = {
+            linesPerPage: hasil.setelan.linesPerPage,
+            cpi: hasil.setelan.cpi,
+          };
+          const dasar = filename.replace(/\.pdf$/i, '');
+          artifacts = {
+            text: {
+              buffer: hasil.text,
+              filename: `${dasar}.txt`,
+              mime: 'text/plain',
+            },
+          };
+          this.logger.log(
+            `[run] text mode siap → jobId=${jobId}, template=${textMrt}, ` +
+              `txt=${hasil.text.length} bytes`,
+          );
+        } catch (err: any) {
+          this.logger.error(
+            `[run] text mode GAGAL → jobId=${jobId}, template=${textMrt}, error=${err.message}`,
+            err.stack,
+          );
+          artifacts = undefined;
+        }
+      }
+
+      const job: ReportJob = {
         status: 'done',
         kind: 'pdf',
         buffer: pdfBuffer,
         filename,
         createdAt: new Date(),
-      });
+        artifacts,
+        textMode:
+          artifacts && setelanText ? { paper, ...setelanText } : undefined,
+        // Dipakai tombol Designer di viewer: designer memakai template dan
+        // data yang PERSIS dirender job ini, bukan hasil fetch ulang yang
+        // bisa berbeda.
+        designer: DESIGNER_ENABLED
+          ? { mrtName: options.mrtName, tables }
+          : undefined,
+      };
+      this.jobStore.set(jobId, job);
 
       this.logger.log(
         `[run] DONE → jobId=${jobId}, size=${pdfBuffer.length} bytes, totalDuration=${
@@ -182,6 +266,10 @@ export class ReportJobService {
         percent: 100,
         status: 'done',
         downloadUrl: `/report/download/${jobId}`,
+        // Field text mode dirakit dari job yang baru disimpan, lewat fungsi
+        // yang sama dengan emit susulan di gateway — supaya client yang telat
+        // join tidak pernah dapat payload yang lebih miskin.
+        ...buildDoneExtras(jobId, job),
       });
     } catch (err: any) {
       this.logger.error(

@@ -1,9 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { CreatePenerimaanemkldetailDto } from './dto/create-penerimaanemkldetail.dto';
 import { UpdatePenerimaanemkldetailDto } from './dto/update-penerimaanemkldetail.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { withUuidV7, UtilsService } from 'src/utils/utils.service';
 
 @Injectable()
 export class PenerimaanemkldetailService {
@@ -13,198 +12,139 @@ export class PenerimaanemkldetailService {
     private readonly logTrailService: LogtrailService,
   ) {}
   private readonly logger = new Logger(PenerimaanemkldetailService.name);
+
+  private toNumeric(value: any): number {
+    if (value === null || value === undefined || value === '') return 0;
+    const angka = Number(String(value).replace(/,/g, ''));
+    return Number.isFinite(angka) ? angka : 0;
+  }
+
+  // Kolom *_nobukti punya DEFAULT '' sekaligus foreign key, dan tidak ada
+  // nobukti kosong di tabel induk. '' karena itu harus jadi NULL.
+  private toNullableRef(value: any): string | null {
+    if (value === null || value === undefined) return null;
+    const teks = String(value).trim();
+    return teks === '' ? null : teks;
+  }
+
   async create(details: any, id: any = 0, trx: any = null) {
-    let insertedData = null;
-    let data: any = null;
-    const tempTableName = `##temp_${Math.random().toString(36).substring(2, 15)}`;
-
-    // Get the column info and create temporary table
-    const result = await trx(this.tableName).columnInfo();
-    const tableTemp = await this.utilsService.createTempTable(
-      this.tableName,
-      trx,
-      tempTableName,
-    );
-
     const time = this.utilsService.getTime();
     const logData: any[] = [];
-    const mainDataToInsert: any[] = [];
-    if (details.length === 0) {
+
+    if (!details || details.length === 0) {
       await trx(this.tableName).delete().where('penerimaanemklheader_id', id);
-      return;
+      return null;
     }
-    for (data of details) {
-      let isDataChanged = false;
-      // id kosong atau '0' = baris baru; pengirim antar-service memakai '0'.
-      if (data.id && String(data.id) !== '0') {
+
+    const existingRows: any[] = []; // baris dgn id nyata (bukan '0'/kosong)
+    const newRows: any[] = [];
+
+    for (const data of details) {
+      data.nominal = this.toNumeric(data.nominal);
+      const isNew = !data.id || String(data.id) === '0';
+
+      if (!isNew) {
         const existingData = await trx(this.tableName)
           .where('id', data.id)
           .first();
-
         if (existingData) {
-          const createdAt = {
-            created_at: existingData.created_at,
-            updated_at: existingData.updated_at,
-          };
-          Object.assign(data, createdAt);
-
+          data.created_at = existingData.created_at;
+          data.updated_at = existingData.updated_at;
           if (this.utilsService.hasChanges(data, existingData)) {
             data.updated_at = time;
-            isDataChanged = true;
             data.aksi = 'UPDATE';
+          } else {
+            data.aksi = 'NO UPDATE';
           }
+        } else {
+          data.aksi = 'NO UPDATE';
         }
+        existingRows.push(data);
       } else {
-        // New record: Set timestamps
-        const newTimestamps = {
-          created_at: time,
-          updated_at: time,
-        };
-        Object.assign(data, newTimestamps);
-        isDataChanged = true;
+        data.created_at = time;
+        data.updated_at = time;
         data.aksi = 'CREATE';
+        newRows.push(data);
       }
-
-      if (!isDataChanged) {
-        data.aksi = 'NO UPDATE';
-      }
-
-      const { aksi, ...dataForInsert } = data;
-      mainDataToInsert.push(dataForInsert);
-      logData.push({
-        ...data,
-        created_at: time,
-      });
+      logData.push({ ...data, created_at: time });
     }
 
-    // Create temporary table to insert
-    await trx.raw(tableTemp);
-    // Ensure each item has an idheader
-    const processedData = mainDataToInsert.map((item: any) => ({
-      ...item,
-      penerimaanemklheader_id: item.penerimaanemklheader_id ?? id, // Ensure correct field mapping
-    }));
-    const jsonString = JSON.stringify(processedData);
+    // nobukti sengaja TIDAK ikut di-update: nomornya milik header dan tidak
+    // pernah berubah dari sisi detail.
+    let updatedData: any = null;
+    for (const row of existingRows) {
+      const res = await trx(this.tableName)
+        .where('id', row.id)
+        .update({
+          keterangan: row.keterangan ?? null,
+          nominal: row.nominal,
+          pengeluaranemkl_nobukti: this.toNullableRef(
+            row.pengeluaranemkl_nobukti,
+          ),
+          penerimaanemkl_nobukti: this.toNullableRef(
+            row.penerimaanemkl_nobukti,
+          ),
+          karyawan_id: row.karyawan_id ?? null,
+          info: row.info ?? null,
+          modifiedby: row.modifiedby ?? '',
+          penerimaanemklheader_id: row.penerimaanemklheader_id ?? id,
+          created_at: row.created_at,
+          updated_at: row.updated_at,
+        })
+        .returning('*');
+      if (res && res[0]) updatedData = res[0];
+    }
 
-    const mappingData = Object.keys(processedData[0]).map((key) => [
-      'value',
-      `$.${key}`,
-      key,
-    ]);
-
-    const openJson = await trx
-      .from(trx.raw('OPENJSON(?)', [jsonString]))
-      .jsonExtract(mappingData)
-      .as('jsonData');
-
-    // Insert into temp table
-    await trx(tempTableName).insert(openJson);
-
-    // **Update or Insert into 'penerimaanemkldetail' with correct idheader**
-    const updatedData = await trx('penerimaanemkldetail')
-      .join(
-        `${tempTableName}`,
-        'penerimaanemkldetail.id',
-        `${tempTableName}.id`,
-      )
-      .update({
-        nobukti: trx.raw(`penerimaanemkldetail.nobukti`),
-        keterangan: trx.raw(`${tempTableName}.keterangan`),
-        nominal: trx.raw(`${tempTableName}.nominal`),
-        pengeluaranemkl_nobukti: trx.raw(
-          `${tempTableName}.pengeluaranemkl_nobukti`,
-        ),
-        info: trx.raw(`${tempTableName}.info`),
-        modifiedby: trx.raw(`${tempTableName}.modifiedby`),
-        penerimaanemklheader_id: trx.raw(
-          `${tempTableName}.penerimaanemklheader_id`,
-        ),
-        created_at: trx.raw(`${tempTableName}.created_at`),
-        updated_at: trx.raw(`${tempTableName}.updated_at`),
-      })
-      .returning('*')
-      .then((result: any) => result[0])
-      .catch((error: any) => {
-        console.error('Error inserting data:', error);
-        throw error;
-      });
-
-    // Handle insertion if no update occurs
-    const insertedDataQuery = await trx(tempTableName)
-      .select([
-        'nobukti',
-        'keterangan',
-        'nominal',
-        'pengeluaranemkl_nobukti',
-        'info',
-        'modifiedby',
-        trx.raw('? as penerimaanemklheader_id', [id]),
-        'created_at',
-        'updated_at',
-      ])
-      .where(`${tempTableName}.id`, '0');
-
+    // Baris di DB dalam lingkup ini yang tak dikirim lagi -> log DELETE, hapus.
+    const incomingIds = existingRows.map((r) => r.id);
     const getDeleted = await trx(this.tableName)
-      .leftJoin(
-        `${tempTableName}`,
-        'penerimaanemkldetail.id',
-        `${tempTableName}.id`,
-      )
-      .select(
-        'penerimaanemkldetail.id',
-        'penerimaanemkldetail.nobukti',
-        'penerimaanemkldetail.keterangan',
-        'penerimaanemkldetail.nominal',
-        'penerimaanemkldetail.pengeluaranemkl_nobukti',
-        'penerimaanemkldetail.info',
-        'penerimaanemkldetail.modifiedby',
-        'penerimaanemkldetail.created_at',
-        'penerimaanemkldetail.updated_at',
-        'penerimaanemkldetail.penerimaanemklheader_id',
-      )
-
-      .whereNull(`${tempTableName}.id`)
-      .where('penerimaanemkldetail.penerimaanemklheader_id', id);
-
-    let pushToLog: any[] = [];
-
-    if (getDeleted.length > 0) {
-      pushToLog = Object.assign(getDeleted, { aksi: 'DELETE' });
-    }
-
-    const pushToLogWithAction = pushToLog.map((entry) => ({
+      .where('penerimaanemklheader_id', id)
+      .modify((qb: any) => {
+        if (incomingIds.length) qb.whereNotIn('id', incomingIds);
+      })
+      .select('*');
+    const pushToLogWithAction = getDeleted.map((entry: any) => ({
       ...entry,
       aksi: 'DELETE',
     }));
-
     const finalData = logData.concat(pushToLogWithAction);
 
-    const deletedData = await trx(this.tableName)
-      .leftJoin(
-        `${tempTableName}`,
-        'penerimaanemkldetail.id',
-        `${tempTableName}.id`,
-      )
-      .whereNull(`${tempTableName}.id`)
-      .where('penerimaanemkldetail.penerimaanemklheader_id', id)
+    await trx(this.tableName)
+      .where('penerimaanemklheader_id', id)
+      .modify((qb: any) => {
+        if (incomingIds.length) qb.whereNotIn('id', incomingIds);
+      })
       .del();
-    if (insertedDataQuery.length > 0) {
-      insertedData = await trx('penerimaanemkldetail')
-        .insert(await withUuidV7(trx, insertedDataQuery))
+
+    let insertedData: any = null;
+    if (newRows.length > 0) {
+      // Setiap kolom ditulis EKSPLISIT (termasuk yang bernilai null). Kalau ada
+      // yang dibiarkan undefined, knex menulis `DEFAULT` dan Postgres mengisi
+      // dengan default kolomnya — '' untuk kolom *_nobukti — yang lalu ditolak
+      // foreign key-nya.
+      const toInsert = newRows.map((r: any) => ({
+        penerimaanemklheader_id: r.penerimaanemklheader_id ?? id,
+        nobukti: r.nobukti ?? '',
+        keterangan: r.keterangan ?? null,
+        nominal: r.nominal,
+        pengeluaranemkl_nobukti: this.toNullableRef(r.pengeluaranemkl_nobukti),
+        penerimaanemkl_nobukti: this.toNullableRef(r.penerimaanemkl_nobukti),
+        karyawan_id: r.karyawan_id ?? null,
+        info: r.info ?? null,
+        modifiedby: r.modifiedby ?? '',
+        created_at: r.created_at,
+        updated_at: r.updated_at,
+      }));
+      insertedData = await trx(this.tableName)
+        .insert(await withUuidV7(trx, toInsert))
         .returning('*')
-        .then((result: any) => result[0])
-        .catch((error: any) => {
-          console.error('Error inserting data:', error);
-          throw error;
-        });
+        .then((result: any) => result[0]);
     }
-    console.log('insertedDataQuery', insertedDataQuery);
-    console.log('insertedData', insertedData);
-    console.log('updatedData', updatedData);
+
     await this.logTrailService.create(
       {
         namatabel: this.tableName,
-        postingdari: 'PENGELUARAN EMKL DETAIL',
+        postingdari: 'PENERIMAAN EMKL DETAIL',
         idtrans: id,
         nobuktitrans: id,
         aksi: 'EDIT',
@@ -233,56 +173,71 @@ export class PenerimaanemkldetailService {
           'p.nominal',
           'p.keterangan',
           'p.pengeluaranemkl_nobukti',
+          'p.penerimaanemkl_nobukti',
+          'p.karyawan_id',
           'p.info',
           'p.modifiedby',
-          trx.raw("TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
         )
-        .orderBy('p.created_at', 'desc');
-      if (filters?.nobukti) {
-        query.where('p.nobukti', filters?.nobukti);
-      }
+        .where('p.nobukti', filters.nobukti);
+
       const excludeSearchKeys = ['tglDari', 'tglSampai', 'nobukti'];
       const searchFields = Object.keys(filters || {}).filter(
-        (k) => !excludeSearchKeys.includes(k) && filters![k],
+        (k) => !excludeSearchKeys.includes(k),
       );
-      if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
 
-        query.where((qb) => {
+      if (search && searchFields.length > 0) {
+        const sanitized = String(search).trim();
+        query.where((qb: any) => {
           searchFields.forEach((field) => {
-            qb.orWhere(`p.${field}`, 'like', `%${sanitized}%`);
+            if (field === 'created_at' || field === 'updated_at') {
+              qb.orWhereRaw(
+                `TO_CHAR(p.${field}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`,
+                [`%${sanitized}%`],
+              );
+            } else {
+              qb.orWhere(`p.${field}`, 'ilike', `%${sanitized}%`);
+            }
           });
         });
       }
-      if (filters) {
-        for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
 
-          if (value) {
-            if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
-            } else {
-              query.andWhere(`p.${key}`, 'like', `%${sanitizedValue}%`);
-            }
-          }
+      Object.entries(filters || {}).forEach(([key, rawValue]) => {
+        if (excludeSearchKeys.includes(key)) return;
+        if (rawValue === null || rawValue === undefined || rawValue === '')
+          return;
+        const value = String(rawValue);
+        if (key === 'created_at' || key === 'updated_at') {
+          query.andWhereRaw(
+            `TO_CHAR(p.${key}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`,
+            [`%${value}%`],
+          );
+        } else {
+          query.andWhere(`p.${key}`, 'ilike', `%${value}%`);
         }
-      }
+      });
+
       if (sort?.sortBy && sort?.sortDirection) {
-        query.orderBy(sort.sortBy, sort.sortDirection);
+        query.orderBy(`p.${sort.sortBy}`, sort.sortDirection);
+      } else {
+        query.orderBy('p.created_at', 'asc');
       }
+
       const result = await query;
       return {
         data: result,
       };
     } catch (error) {
-      console.error('Error in findAll Pengeluaran EMKL Detail', error);
+      console.error('Error in findAll Penerimaan Emkl Detail', error);
       throw new Error(error);
     }
   }
+
   findOne(id: string) {
     return `This action returns a #${id} penerimaanemkldetail`;
   }

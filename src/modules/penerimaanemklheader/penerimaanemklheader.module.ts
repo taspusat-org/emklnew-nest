@@ -11,6 +11,7 @@ import { RunningNumberModule } from '../running-number/running-number.module';
 import { GlobalModule } from '../global/global.module';
 import { LocksModule } from '../locks/locks.module';
 import { PenerimaanheaderModule } from '../penerimaanheader/penerimaanheader.module';
+import { ReportModule } from 'src/common/report/report.module';
 
 @Module({
   imports: [
@@ -24,6 +25,7 @@ import { PenerimaanheaderModule } from '../penerimaanheader/penerimaanheader.mod
     LocksModule,
     forwardRef(() => PenerimaanheaderModule),
     HutangheaderModule,
+    ReportModule,
   ],
   controllers: [PenerimaanemklheaderController],
   providers: [PenerimaanemklheaderService],

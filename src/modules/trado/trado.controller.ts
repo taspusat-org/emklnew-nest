@@ -36,10 +36,18 @@ import { Response } from 'express';
 import * as fs from 'fs';
 import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
 import { TradoService } from './trado.service';
+import { ReportJobService } from 'src/common/report/report-job.service';
+import {
+  ReportTradoDto,
+  ReportTradoSchema,
+} from './dto/report-trado.dto';
 
 @Controller('trado')
 export class TradoController {
-  constructor(private readonly TradoService: TradoService) {}
+  constructor(
+    private readonly TradoService: TradoService,
+    private readonly reportJobService: ReportJobService,
+  ) {}
 
   @UseGuards(AuthGuard)
   @Post()
@@ -155,6 +163,37 @@ export class TradoController {
 
       throw new InternalServerErrorException('Failed to delete trado');
     }
+  }
+
+  /** Cetak LaporanTrado.mrt di background; PDF diambil di GET /report/download/:jobId. */
+  @UseGuards(AuthGuard)
+  @Post('report')
+  async report(
+    @Body(new ZodValidationPipe(ReportTradoSchema))
+    body: ReportTradoDto,
+    @Req() req,
+  ) {
+    const { mrtName, search, filters, sortBy, sortDirection, judullaporan } =
+      body;
+    const username = req.user?.user?.username ?? 'unknown';
+
+    return this.reportJobService.start({
+      mrtName,
+      // Tanpa transaksi: pembacaan murni, dan job render bisa lama.
+      loadData: () =>
+        this.TradoService.loadReportData(
+          {
+            search,
+            filters: (filters ?? {}) as Record<string, string | number>,
+            sort: {
+              sortBy: sortBy || 'nama',
+              sortDirection: sortDirection || 'asc',
+            },
+          },
+          { username, judullaporan },
+          dbMssql,
+        ),
+    });
   }
 
   @Get('/export')
