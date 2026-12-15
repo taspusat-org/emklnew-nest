@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
@@ -615,6 +616,13 @@ export class UtilsService {
       return record;
     } catch (error) {
       console.error('Error di lockAndDestroy:', error);
+      // 23503 = foreign_key_violation. Tanpa ini service membungkusnya jadi
+      // 500 "Failed to delete data" dan user hanya melihat pesan generik.
+      if ((error as { code?: string })?.code === '23503') {
+        throw new BadRequestException(
+          'DATA TIDAK DAPAT DIHAPUS KARENA MASIH DIGUNAKAN PADA DATA LAIN.',
+        );
+      }
       throw error;
     }
   }
@@ -829,11 +837,9 @@ export class UtilsService {
             `CASE WHEN acos.method = 'GET' THEN LOWER(acos.class) ELSE NULL END AS url`,
           ),
           'menus.icon',
-          // Tidak ada kolom `isactive` di Postgres (sisa MSSQL) — yang ada
-          // `statusaktif`. Query ini SELALU melempar 42703 sebelumnya, dan
-          // karena ia dipanggil di jalur simpan userrole/useracl/roleacl,
-          // setiap SIMPAN role gagal dengan pesan generik. `isActive` pun tidak
-          // pernah dibaca: buildMenuString menyaring lewat abilities, bukan ini.
+          // Dulu 'menus.isActive' — kolomnya tidak ada di Postgres, jadi
+          // query ini selalu 42703 dan tiap SIMPAN role gagal.
+          'menus.statusaktif',
           'menus.parentid as parentId',
           'menus.order',
         )
@@ -862,7 +868,7 @@ export class UtilsService {
         title: menu.title,
         url: menu.url || '',
         icon: menu.icon || '',
-        isActive: menu.isActive === true,
+        statusaktif: menu.statusaktif,
         order: menu.order || 0,
         parentId: menu.parentId || 0,
         items: [],

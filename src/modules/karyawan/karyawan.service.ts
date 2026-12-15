@@ -1,105 +1,204 @@
 import {
   BadRequestException,
-  HttpException,
   Inject,
   Injectable,
   InternalServerErrorException,
-  NotFoundException,
+  Logger,
+  HttpException,
 } from '@nestjs/common';
 import { CreateKaryawanDto } from './dto/create-karyawan.dto';
-import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
-import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { ParameterService } from '../parameter/parameter.service';
-import { LocksService } from '../locks/locks.service';
+import { UpdateKaryawanDto } from './dto/update-karyawan.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { Workbook } from 'exceljs';
+import { RedisService } from 'src/common/redis/redis.service';
+import {
+  calculateItemIndex,
+  getFetchedPages,
+  UtilsService,
+  uuidV7,
+} from 'src/utils/utils.service';
+import { toNumber } from 'src/utils/field-helpers';
+import { LogtrailService } from 'src/common/logtrail/logtrail.service';
+import { RunningNumberService } from '../running-number/running-number.service';
 import * as fs from 'fs';
 import * as path from 'path';
-
-async function resolveKaryawanId(trx: any, value: any): Promise<string | null> {
-  const normalized = typeof value === 'string' ? value.trim() : value;
-  if (!normalized || normalized === '0') {
-    return null;
-  }
-  // Nilai apa pun yang tidak benar-benar ada di karyawan(id) akan ditolak FK
-  // dan menggagalkan seluruh simpan. Karena kolom ini tak punya sumber data
-  // yang bisa dipilih user (server HR tak tersedia), nilai asing dibuang
-  // menjadi NULL alih-alih meledak jadi 500.
-  const existing = await trx('karyawan').where('id', normalized).first();
-  return existing ? normalized : null;
-}
+import { Workbook, Column } from 'exceljs';
+import { Knex } from 'knex';
+import { EXCEL_FORMAT } from 'src/common/report/export-job.service';
 
 @Injectable()
 export class KaryawanService {
-  private readonly tableName = 'karyawan';
+  private readonly logger = new Logger(KaryawanService.name);
   constructor(
     @Inject('REDIS_CLIENT') private readonly redisService: RedisService,
     private readonly utilsService: UtilsService,
     private readonly logTrailService: LogtrailService,
-    // private readonly globalService: GlobalService,
-    private readonly locksService: LocksService,
+    private readonly runningNumberService: RunningNumberService,
   ) {}
-  async create(createPelayaranDto: any, trx: any) {
-    try {
-      const {
-        sortBy,
-        sortDirection,
-        filters,
-        search,
-        page,
-        limit,
-        statusaktif_text,
-        karyawan_nama,
-        jabatan_nama,
-        id,
-        ...insertData
-      } = createPelayaranDto;
-      insertData.updated_at = this.utilsService.getTime();
-      insertData.created_at = this.utilsService.getTime();
+  private readonly tableName = 'karyawan';
+  private readonly viewName = 'vkaryawan';
 
-      // Uppercase HANYA kolom teks manusiawi di bawah. Sisanya (id, *_id,
-      // status*, dan kolom FK lain) adalah identifier: mayoritas id master
-      // kini uuid v7 HURUF KECIL, jadi blanket uppercase menulis id yang
-      // tidak ada. Tanpa FK, Postgres menerimanya diam-diam sehingga lookup
-      // tampil kosong dan perubahan terlihat "tidak tersimpan" — lihat
-      // pengeluaranheader.service.ts.
-      ['kodeabsen', 'nama', 'keterangan'].forEach((field) => {
-        if (typeof insertData[field] === 'string') {
-          insertData[field] = insertData[field].toUpperCase();
-        }
+  private applyFilters(
+    qb: any,
+    filters: Record<string, any>,
+    search?: string,
+  ): void {
+    const excludeSearchKeys: string[] = [];
+
+    const searchFields = Object.keys(filters || {}).filter(
+      (k) => !excludeSearchKeys.includes(k),
+    );
+    const dateFields = ['created_at', 'updated_at'];
+    const numberFields = ['absen_id'];
+
+    if (search && filters && Object.keys(filters).length > 0) {
+      const sanitizedValue = String(search).trim();
+      qb.where((query) => {
+        searchFields.forEach((field) => {
+          if (dateFields.includes(field)) {
+            // pakai query, bukan qb — statement yang ditambahkan ke qb saat
+            // callback grup dievaluasi tidak ikut ter-compile (hilang diam-diam)
+            query.orWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
+              field,
+              `%${sanitizedValue}%`,
+            ]);
+          } else if (numberFields.includes(field)) {
+            query.orWhereRaw('u.??::text ilike ?', [
+              field,
+              `%${sanitizedValue}%`,
+            ]);
+          } else {
+            query.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
+          }
+        });
       });
+    }
 
-      insertData.karyawan_id = await resolveKaryawanId(trx, insertData.karyawan_id);
+    Object.entries(filters || {}).forEach(([key, rawValue]) => {
+      if (excludeSearchKeys.includes(key)) return;
+      if (rawValue === null || rawValue === undefined || rawValue === '')
+        return;
 
-      const insertedItems = await trx(this.tableName)
-        .insert(await withUuidV7(trx, insertData))
-        .returning('*');
+      const sanitizedValue = String(rawValue);
+      if (dateFields.includes(key)) {
+        qb.andWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
+          key,
+          `%${sanitizedValue}%`,
+        ]);
+      } else if (numberFields.includes(key)) {
+        qb.andWhereRaw('u.??::text ilike ?', [key, `%${sanitizedValue}%`]);
+      } else {
+        // ✅ prefix u. agar konsisten dengan alias view
+        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+      }
+    });
+  }
 
-      const newItem = insertedItems[0];
-      const { data, pagination } = await this.findAll(
+  private buildInsertData(dto: any, uuid?: string): Record<string, any> {
+    return {
+      id: uuid ? uuid : dto.uuid, // id (uuidV7)
+      jabatan_id: dto.jabatan_id || null,
+      kodeabsen: dto.kodeabsen ? dto.kodeabsen.toUpperCase() : null,
+      karyawan_id: dto.karyawan_id || null,
+      nama: dto.nama ? dto.nama.toUpperCase() : null,
+      keterangan: dto.keterangan ? dto.keterangan.toUpperCase() : null,
+      statusaktif: dto.statusaktif || null,
+      absen_id: toNumber(dto.absen_id),
+      info: dto.info ?? null,
+      modifiedby: dto.modifiedby,
+      created_at: dto.created_at || this.utilsService.getTime(),
+      updated_at: dto.updated_at || this.utilsService.getTime(),
+    };
+  }
+
+  private resolvePositionOrder(
+    sortBy: string,
+    sortDirection: string,
+  ): { col: string; dir: 'asc' | 'desc' } {
+    const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
+    switch (sortBy) {
+      case 'statusaktif':
+        return { col: 'statusaktif_text', dir };
+      default:
+        return { col: sortBy, dir };
+    }
+  }
+
+  async create(CreateKaryawanDto: any, trx: any) {
+    try {
+      const { sortBy, sortDirection, filters, search, page, limit, info } =
+        CreateKaryawanDto;
+
+      const uuid = await uuidV7(trx);
+      const insertData = this.buildInsertData(CreateKaryawanDto, uuid);
+      await trx(this.tableName).insert(insertData);
+      const newItem = await trx(this.viewName).where('id', uuid).first();
+
+      const existingData = await trx(`${this.viewName} as u`)
+        .where('id', newItem.id)
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .first();
+
+      // 3. Hitung posisi & total dengan filter yang sama
+      let posisi: number;
+      let totalItems: number;
+
+      // totalItems selalu dihitung dengan filter — fix bug utama
+      const totalRecords = await trx(`${this.viewName} as u`)
+        .count('id as total')
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .first();
+      totalItems = Number(totalRecords?.total ?? 0);
+
+      if (existingData) {
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
+          sortBy,
+          sortDirection,
+        );
+        const resultposition = await trx(`${this.viewName} as u`)
+          .count('* as posisi')
+          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
+          .modify((qb) => this.applyFilters(qb, filters, search))
+          .first();
+
+        posisi = Number(resultposition?.posisi ?? 0);
+      } else {
+        posisi = 1;
+      }
+
+      // 4. Pagination
+      const pageNumber = Math.ceil(posisi / limit);
+      const totalPages = Math.ceil(totalItems / limit);
+      const fetchedPages = getFetchedPages(pageNumber, totalPages);
+
+      const startPage = fetchedPages[0];
+      const endPage = fetchedPages[fetchedPages.length - 1];
+      const customOffset = (startPage - 1) * limit;
+      const totalDataNeeded = (endPage - startPage + 1) * limit;
+
+      // 5. Fetch sekali, split di memory
+      const result = await this.findAll(
         {
-          search,
-          filters,
-          pagination: { page, limit: 0 },
-          sort: { sortBy, sortDirection },
+          search: search || '',
+          filters: filters || {},
+          pagination: { page: startPage, limit: totalDataNeeded, customOffset },
+          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
           isLookUp: false,
+          useCustomOffset: true,
         },
         trx,
       );
 
-      let itemIndex = data.findIndex((item) => item.id === newItem.id);
-      if (itemIndex === -1) {
-        itemIndex = 0;
-      }
+      const allFetchedData = result?.data ?? [];
+      const pagedData: Record<number, any[]> = {};
+      let dataIndex = 0;
+      fetchedPages.forEach((pageNum) => {
+        pagedData[pageNum] = allFetchedData.slice(dataIndex, dataIndex + limit);
+        dataIndex += limit;
+      });
 
-      const pageNumber = pagination?.currentPage;
+      const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
 
-      await this.redisService.set(
-        `${this.tableName}-allItems`,
-        JSON.stringify(data),
-      );
-
+      // 6. Side-effects
       await this.logTrailService.create(
         {
           namatabel: this.tableName,
@@ -113,10 +212,17 @@ export class KaryawanService {
         trx,
       );
 
+      await this.redisService.set(
+        `${this.tableName}-page-${pageNumber}`,
+        JSON.stringify(allFetchedData),
+      );
+
       return {
         newItem,
+        itemIndex: itemIndex.zeroBasedIndex,
         pageNumber,
-        itemIndex,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
       throw new Error(`Error creating karyawan: ${error.message}`);
@@ -124,256 +230,326 @@ export class KaryawanService {
   }
 
   async findAll(
-    { search, filters, pagination, sort, isLookUp }: FindAllParams,
-    trx: any,
+    {
+      search,
+      filters,
+      pagination,
+      sort,
+      isLookUp,
+      useCustomOffset,
+    }: FindAllParams,
+    trx: Knex.Transaction,
   ) {
     try {
-      let { page, limit } = pagination ?? {};
-      page = page ?? 1;
-      limit = limit ?? 0;
+      const { page = 1, limit = 0, customOffset } = pagination ?? {};
 
-      if (isLookUp) {
-        const karyawanCountResult = await trx(this.tableName)
-          .count('id as total')
-          .first();
-
-        const karyawanCount = karyawanCountResult?.total || 0;
-        if (Number(karyawanCount) > 500) {
-          return { data: { type: 'json' } };
-        } else {
-          limit = 0;
-        }
+      const sortBy = sort?.sortBy || 'nama';
+      const sortDirection =
+        sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+      const safeFilters = filters || {};
+      const countResult = await trx(`${this.viewName} as u`)
+        .count('u.id as total')
+        .modify((qb) => this.applyFilters(qb, safeFilters, search))
+        .first();
+      const total = Number(countResult?.total ?? 0);
+      if (isLookUp && total > 500) {
+        return {
+          data: [],
+          type: 'json',
+          total,
+          pagination: {
+            currentPage: 1,
+            totalPages: 0,
+            totalItems: total,
+            itemsPerPage: 0,
+          },
+        };
       }
 
-      const query = trx(`${this.tableName} as kar`)
-        .select([
-          'kar.id as id',
-          'kar.nama',
-          'kar.keterangan',
-          'kar.statusaktif',
-          'kar.modifiedby',
-          'kar.kodeabsen',
-          'kar.absen_id',
-          'kar.jabatan_id',
-          'kar.karyawan_id',
-          'hrk.nama as karyawan_nama',
-          trx.raw(
-            "TO_CHAR(kar.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
-          ),
-          trx.raw(
-            "TO_CHAR(kar.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
-          ),
-          'par.memo as statusaktif_memo',
-          'par.text as statusaktif_text',
-          'jabatan.nama as jabatan_nama',
-        ])
-        .leftJoin('jabatan', 'kar.jabatan_id', 'jabatan.id')
-        // karyawan = tabel LOKAL (emkl), sama seperti marketing.service.ts.
-        // Join lintas DB `hr.dbo.karyawan` melempar "cross-database references
-        // are not implemented" di PG (server HR terpisah, DB `hr` tak ada) → 500.
-        .leftJoin(`${this.tableName} as hrk`, 'kar.karyawan_id', 'hrk.id')
-        .leftJoin('parameter as par', 'kar.statusaktif', 'par.id');
+      // Data dari view (mengandung _text, _memo, dll)
+      const query = trx(`${this.viewName} as u`).select([
+        'u.id',
+        'u.jabatan_id',
+        'u.jabatan_id_text',
+        'u.kodeabsen',
+        'u.karyawan_id',
+        'u.nama',
+        'u.keterangan',
+        'u.statusaktif',
+        'u.statusaktif_text',
+        'u.statusaktif_memo',
+        'u.absen_id',
+        'u.info',
+        'u.modifiedby',
+        trx.raw("to_char(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+        trx.raw("to_char(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+      ]);
+
+      query.modify((qb) => this.applyFilters(qb, safeFilters, search));
+
+      if (sortBy === 'statusaktif') {
+        query.orderBy('u.statusaktif_text', sortDirection);
+      } else {
+        query.orderBy(`u.${sortBy}`, sortDirection);
+      }
+
+      const offset =
+        useCustomOffset === true && customOffset !== undefined
+          ? customOffset
+          : (page - 1) * limit;
 
       if (limit > 0) {
-        const offset = (page - 1) * limit;
-        query.limit(limit).offset(offset);
+        query.offset(offset).limit(limit);
       }
-
-      if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]');
-        query.where((builder) => {
-          builder
-            // ilike, bukan like: di PG `like` case-sensitive sedangkan seluruh
-            // data tersimpan huruf besar → ketikan huruf kecil tak pernah cocok
-            .orWhere('kar.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('kar.keterangan', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('kar.kodeabsen', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('kar.modifiedby', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('jabatan.nama', 'ilike', `%${sanitizedValue}%`);
-        });
-      }
-
-      if (filters) {
-        for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
-          if (value) {
-            if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw(
-                "TO_CHAR(kar.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
-                [key, `%${sanitizedValue}%`],
-              );
-            } else if (key === 'text' || key === 'memo') {
-              query.andWhere(`par.${key}`, '=', sanitizedValue);
-            } else if (key === 'jabatan_nama') {
-              query.andWhere(`jabatan.nama`, 'ilike', `%${sanitizedValue}%`);
-            } else {
-              query.andWhere(`kar.${key}`, 'ilike', `%${sanitizedValue}%`);
-            }
-          }
-        }
-      }
-      const result = await trx(this.tableName).count('id as total').first();
-      const total = result?.total as number;
-      const totalPages = Math.ceil(total / limit);
-
-      if (sort?.sortBy && sort?.sortDirection) {
-        query.orderBy(sort.sortBy, sort.sortDirection);
-      }
-
       const data = await query;
-
-      const responseType = Number(total) > 500 ? 'json' : 'local';
+      const totalPages = Math.ceil(total / limit);
+      const responseType = total > 500 ? 'json' : 'local';
 
       return {
-        data: data,
+        data,
         type: responseType,
         total,
         pagination: {
-          currentPage: page,
-          totalPages: totalPages,
+          currentPage: Number(page),
+          totalPages,
           totalItems: total,
           itemsPerPage: limit,
         },
       };
     } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
+      this.logger.error('Error fetching karyawan data', error?.stack);
+      throw new InternalServerErrorException('Failed to fetch karyawan data');
     }
   }
 
-  async getById(id: string, trx: any) {
+  /**
+   * LookUp karyawan_id: sumbernya tabel karyawan di DB HR (MSSQL, server
+   * terpisah), bukan tabel lokal. `namakaryawan` di-alias `nama` agar sama
+   * dengan kolom yang dibaca form.
+   */
+  async findAllLookupHr(
+    { search, filters, pagination, sort, isLookUp }: FindAllParams,
+    db: Knex,
+  ) {
+    const columns: Record<string, string> = {
+      id: 'k.id',
+      nama: 'k.namakaryawan',
+      absen_id: 'k.absen_id',
+    };
     try {
-      const result = await trx(this.tableName).where('id', id).first();
+      const page = Number(pagination?.page) || 1;
+      const requestedLimit = Number(pagination?.limit) || 0;
 
-      if (!result) {
-        throw new Error('Data not found');
-      }
-
-      return result;
-    } catch (error) {
-      console.error('Error fetching data by id:', error);
-      throw new Error('Failed to fetch data by id');
-    }
-  }
-
-  async update(dataId: string, data: any, trx: any) {
-    try {
-      const existingData = await trx(this.tableName)
-        .where('id', dataId)
+      const aktif = await db('parameter')
+        .select('id')
+        .where({ grp: 'STATUS AKTIF', text: 'AKTIF' })
         .first();
 
-      if (!existingData) {
-        throw new Error('Pelayaran not found');
+      // MSSQL: collation default case-insensitive, jadi cukup `like`.
+      const applyFilters = (qb: Knex.QueryBuilder) => {
+        if (aktif?.id !== undefined) qb.where('k.statusaktif', aktif.id);
+        const term = String(search ?? '').trim();
+        if (term) qb.where('k.namakaryawan', 'like', `%${term}%`);
+        Object.entries(filters ?? {}).forEach(([key, value]) => {
+          const col = columns[key];
+          if (col && value !== null && value !== undefined && value !== '') {
+            qb.where(col, 'like', `%${String(value)}%`);
+          }
+        });
+      };
+
+      const countRow = await db('karyawan as k')
+        .count('k.id as total')
+        .modify(applyFilters)
+        .first();
+      const total = Number(countRow?.total ?? 0);
+
+      if (isLookUp && total > 500) {
+        return {
+          data: [],
+          type: 'json',
+          total,
+          pagination: {
+            currentPage: 1,
+            totalPages: 0,
+            totalItems: total,
+            itemsPerPage: 0,
+          },
+        };
       }
 
-      const {
-        sortBy,
-        sortDirection,
-        filters,
-        search,
-        page,
-        limit,
-        statusaktif_text,
-        karyawan_nama,
-        jabatan_nama,
-        id,
-        ...insertData
-      } = data;
-      // Uppercase HANYA kolom teks manusiawi di bawah. Sisanya (id, *_id,
-      // status*, dan kolom FK lain) adalah identifier: mayoritas id master
-      // kini uuid v7 HURUF KECIL, jadi blanket uppercase menulis id yang
-      // tidak ada. Tanpa FK, Postgres menerimanya diam-diam sehingga lookup
-      // tampil kosong dan perubahan terlihat "tidak tersimpan" — lihat
-      // pengeluaranheader.service.ts.
-      ['kodeabsen', 'nama', 'keterangan'].forEach((field) => {
-        if (typeof insertData[field] === 'string') {
-          insertData[field] = insertData[field].toUpperCase();
-        }
-      });
+      const limit = isLookUp ? 0 : requestedLimit;
+      const sortCol = columns[sort?.sortBy ?? ''] ?? columns.nama;
+      const sortDir = sort?.sortDirection === 'desc' ? 'desc' : 'asc';
 
-      insertData.karyawan_id = await resolveKaryawanId(trx, insertData.karyawan_id);
+      const query = db('karyawan as k')
+        .select('k.id', 'k.namakaryawan as namakaryawan', 'k.absen_id')
+        .modify(applyFilters)
+        .orderBy(sortCol, sortDir)
+        .orderBy('k.id', sortDir);
+      if (limit > 0) query.offset((page - 1) * limit).limit(limit);
 
-      const hasChanges = this.utilsService.hasChanges(insertData, existingData);
+      const data = await query;
+      return {
+        data,
+        type: total > 500 ? 'json' : 'local',
+        total,
+        pagination: {
+          currentPage: page,
+          totalPages: limit > 0 ? Math.ceil(total / limit) : 1,
+          totalItems: total,
+          itemsPerPage: limit,
+        },
+      };
+    } catch (error) {
+      this.logger.error('Gagal mengambil karyawan HR', error?.stack);
+      throw new InternalServerErrorException(
+        'GAGAL MENGAMBIL DATA KARYAWAN HR.',
+      );
+    }
+  }
+
+  async update(id: string, data: any, trx: any) {
+    try {
+      const existedData = await trx(this.tableName).where('id', id).first();
+
+      if (!existedData) {
+        throw new Error('Karyawan not found');
+      }
+
+      // Cek unik di DALAM transaksi (lihat NOTE di update-karyawan.dto.ts).
+      const duplicateNama =
+        data.nama &&
+        (await trx(this.tableName)
+          .whereRaw('lower(trim(??)) = lower(trim(?))', ['nama', data.nama])
+          .whereNot('id', id)
+          .first());
+      if (duplicateNama) {
+        throw new BadRequestException([
+          { path: ['nama'], message: 'Karyawan dengan nama ini sudah ada' },
+        ]);
+      }
+
+      const { sortBy, sortDirection, filters, search, limit } = data;
+      const insertData = this.buildInsertData(data);
+      delete insertData.id;
+      delete insertData.created_at;
+
+      const hasChanges = this.utilsService.hasChanges(insertData, existedData);
+
       if (hasChanges) {
         insertData.updated_at = this.utilsService.getTime();
-        await trx(this.tableName).where('id', dataId).update(insertData);
+        await trx(this.tableName).where('id', id).update(insertData);
       }
 
-      const { data: filteredData, pagination } = await this.findAll(
+      // Ambil baris yang SUDAH diperbarui dari view — sama persis seperti create
+      // mengambil `newItem` by uuid. View memuat kolom turunan (_text/_memo)
+      // yang tidak ada di tabel base; dipakai untuk acuan posisi dan
+      // sebagai data balikan agar polanya konsisten dengan ADD. Query tanpa
+      // filter supaya baris selalu ketemu walau hasil edit tak lagi cocok
+      // dengan filter aktif.
+      const updatedItem = await trx(this.viewName).where('id', id).first();
+
+      const existingData = await trx(`${this.viewName} as u`)
+        .where('id', updatedItem.id)
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .first();
+
+      // 3. Hitung posisi & total dengan filter yang sama
+      let posisi: number;
+      let totalItems: number;
+
+      // totalItems selalu dihitung dengan filter — fix bug utama
+      const totalRecords = await trx(`${this.viewName} as u`)
+        .count('id as total')
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .first();
+      totalItems = Number(totalRecords?.total ?? 0);
+      if (existingData) {
+        // Sama seperti create: hitung posisi memakai kolom & arah yang sama
+        // dengan urutan tampil grid (kolom teks untuk status), bukan id UUID.
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
+          sortBy,
+          sortDirection,
+        );
+        const resultposition = await trx(`${this.viewName} as u`)
+          .count('* as posisi')
+          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
+          .modify((qb) => this.applyFilters(qb, filters, search))
+          .first();
+
+        posisi = Number(resultposition?.posisi ?? 0);
+      } else {
+        posisi = 1;
+      }
+
+      // 4. Pagination
+      const pageNumber = Math.ceil(posisi / limit);
+      const totalPages = Math.ceil(totalItems / limit);
+      const fetchedPages = getFetchedPages(pageNumber, totalPages);
+
+      const startPage = fetchedPages[0];
+      const endPage = fetchedPages[fetchedPages.length - 1];
+      const customOffset = (startPage - 1) * limit;
+      const totalDataNeeded = (endPage - startPage + 1) * limit;
+
+      // 5. Fetch sekali, split di memory
+      const result = await this.findAll(
         {
-          search,
-          filters,
-          pagination: { page, limit: 0 },
-          sort: { sortBy, sortDirection },
-          isLookUp: false, // Set based on your requirement (e.g., lookup flag)
+          search: search || '',
+          filters: filters || {},
+          pagination: { page: startPage, limit: totalDataNeeded, customOffset },
+          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          isLookUp: false,
+          useCustomOffset: true,
         },
         trx,
       );
 
-      // Cari index item yang baru saja diupdate
-      // id karyawan uuid string: Number(uuid) = NaN dan NaN !== NaN, jadi
-      // perbandingan numerik selalu -1 → "Updated item not found" → 500
-      const itemIndex = filteredData.findIndex(
-        (item) => String(item.id) === String(dataId),
-      );
-      if (itemIndex === -1) {
-        throw new Error('Updated item not found in all items');
-      }
-      const itemsPerPage = limit || 10; // Default 10 items per page, atau yang dikirimkan dari frontend
-      const pageNumber = Math.floor(itemIndex / itemsPerPage) + 1;
+      const allFetchedData = result?.data ?? [];
+      const pagedData: Record<number, any[]> = {};
+      let dataIndex = 0;
+      fetchedPages.forEach((pageNum) => {
+        pagedData[pageNum] = allFetchedData.slice(dataIndex, dataIndex + limit);
+        dataIndex += limit;
+      });
 
-      // Ambil data hingga halaman yang mencakup item yang baru diperbarui
-      const endIndex = pageNumber * itemsPerPage;
-      const limitedItems = filteredData.slice(0, endIndex);
-      await this.redisService.set(
-        `${this.tableName}-allItems`,
-        JSON.stringify(limitedItems),
-      );
-
+      const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
       await this.logTrailService.create(
         {
           namatabel: this.tableName,
           postingdari: 'EDIT KARYAWAN',
-          idtrans: dataId,
-          nobuktitrans: dataId,
+          idtrans: updatedItem.id,
+          nobuktitrans: updatedItem.id,
           aksi: 'EDIT',
-          datajson: JSON.stringify(data),
-          modifiedby: data.modifiedby,
+          datajson: JSON.stringify(updatedItem),
+          modifiedby: updatedItem.modifiedby,
         },
         trx,
       );
 
+      await this.redisService.set(
+        `${this.tableName}-page-${pageNumber}`,
+        JSON.stringify(allFetchedData),
+      );
       return {
-        updatedItem: {
-          dataId,
-          ...data,
-        },
+        updatedItem,
+        itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
         pageNumber,
-        itemIndex,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
-      console.error('Error updating karyawan:', error);
-      throw new Error('Failed to update karyawan');
+      console.error('Error updating Karyawan:', error);
+      if (error instanceof HttpException) {
+        throw error;
+      }
+      throw new Error('Failed to update Karyawan');
     }
   }
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
-      // Karyawan direferensikan marketing, pengeluaranemklheader,
-      // pengeluaranemklgantungheader, dll. Tanpa pra-cek ini, menghapus data
-      // yang masih dipakai hanya memunculkan 500 "Failed to delete karyawan"
-      // dari pelanggaran FK, tanpa petunjuk tabel mana yang menahannya.
-      const usedBy = await this.utilsService.findFirstReference(
-        this.tableName,
-        id,
-        trx,
-      );
-      if (usedBy) {
-        throw new BadRequestException(
-          `Karyawan tidak bisa dihapus karena masih dipakai di tabel ${usedBy.ref_table} (kolom ${usedBy.ref_column}).`,
-        );
-      }
-
       const deletedData = await this.utilsService.lockAndDestroy(
         id,
         this.tableName,
@@ -397,8 +573,6 @@ export class KaryawanService {
       return { status: 200, message: 'Data deleted successfully', deletedData };
     } catch (error) {
       console.error('Error deleting data:', error);
-      // HttpException (mis. BadRequestException "masih dipakai") harus lolos
-      // apa adanya, kalau tidak pesannya tertelan jadi 500 generik
       if (error instanceof HttpException) {
         throw error;
       }
@@ -406,33 +580,179 @@ export class KaryawanService {
     }
   }
 
-  async exportToExcel(data: any[]) {
+  /** Kolom yang benar-benar dipakai file export — bukan seluruh kolom view. */
+  private readonly EXPORT_COLUMNS = [
+    'u.jabatan_id_text',
+    'u.kodeabsen',
+    'u.karyawan_id',
+    'u.nama',
+    'u.keterangan',
+    'u.statusaktif_text',
+    'u.absen_id',
+  ];
+
+  /**
+   * Query dasar export: filter & sort yang sama dengan findAll, TANPA paging
+   * dan hanya kolom yang dipakai file Excel.
+   *
+   * Dipisah supaya export bisa di-stream lewat cursor (`.stream()`) — menarik
+   * jutaan baris view lengkap ke sebuah array lebih dulu adalah yang membuat
+   * proses kehabisan heap.
+   */
+  buildExportQuery(
+    {
+      search,
+      filters,
+      sort,
+    }: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    db: any,
+  ) {
+    const safeFilters = filters || {};
+    const sortBy = sort?.sortBy || 'nama';
+    const sortDirection =
+      sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+
+    const query = db(`${this.viewName} as u`)
+      .select(this.EXPORT_COLUMNS)
+      .modify((qb: any) => this.applyFilters(qb, safeFilters, search));
+
+    if (sortBy === 'statusaktif') {
+      query.orderBy('u.statusaktif_text', sortDirection);
+    } else {
+      query.orderBy(`u.${sortBy}`, sortDirection);
+    }
+
+    return query;
+  }
+
+  /**
+   * Jumlah baris yang akan diekspor. Dihitung dari VIEW karena filter grid
+   * memakai kolom teks lookup (`*_text`) yang tidak ada di tabel base.
+   * Dipakai untuk progres export yang sebenarnya.
+   */
+  async countExportRows(
+    { search, filters }: Pick<FindAllParams, 'search' | 'filters'>,
+    db: any,
+  ): Promise<number> {
+    const result = await db(`${this.viewName} as u`)
+      .count('u.id as total')
+      .modify((qb: any) => this.applyFilters(qb, filters || {}, search))
+      .first();
+
+    return Number(result?.total ?? 0);
+  }
+
+  /**
+   * Data LaporanKaryawan.mrt: baris yang lolos filter & sort grid. Memakai
+   * query export karena kolom yang dibaca template sama dengan EXPORT_COLUMNS.
+   */
+  async loadReportData(
+    params: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    { username, judullaporan }: { username: string; judullaporan?: string },
+    db: any,
+  ) {
+    const rows = await this.buildExportQuery(params, db);
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const tglcetak =
+      `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
+      `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    return rows.map((row: any) => ({
+      ...row,
+      judullaporan: judullaporan ?? 'Laporan Karyawan',
+      usercetak: username,
+      tglcetak,
+      judul: 'PT.TRANSPORINDO AGUNG SEJAHTERA',
+    }));
+  }
+
+  /** Definisi sheet export — dipakai jalur background (streaming). */
+  readonly exportSheet = {
+    sheetName: 'Data Export',
+    titleLines: [
+      'PT. TRANSPORINDO AGUNG SEJAHTERA',
+      'LAPORAN KARYAWAN',
+      'Data Export',
+    ],
+    headers: [
+      'NO.',
+      'JABATAN',
+      'KODEABSEN',
+      'KARYAWAN',
+      'NAMA',
+      'KETERANGAN',
+      'STATUSAKTIF',
+      'ABSEN',
+    ],
+    columnWidths: [5, 20, 30, 20, 25, 25, 20, 20],
+    columnFormats: [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      { numFmt: EXCEL_FORMAT.ANGKA },
+    ],
+
+    // Mode streaming tidak bisa auto-fit, jadi lebarnya ditetapkan di sini.
+    mapRow: (row: any, rowNumber: number) => [
+      rowNumber,
+      row.jabatan_id_text,
+      row.kodeabsen,
+      row.karyawan_id,
+      row.nama,
+      row.keterangan,
+      row.statusaktif_text,
+      row.absen_id === null || row.absen_id === undefined
+        ? null
+        : Number(row.absen_id),
+    ],
+  };
+
+  /**
+   * Merakit workbook Excel dan mengembalikannya sebagai buffer.
+   *
+   * Hanya untuk export kecil (endpoint GET /karyawan/export yang lama):
+   * seluruh data ditampung di memori. Export lewat background job memakai
+   * ExportJobService yang streaming.
+   */
+  async buildExcelBuffer(data: any[]): Promise<Buffer> {
     const workbook = new Workbook();
     const worksheet = workbook.addWorksheet('Data Export');
 
-    worksheet.mergeCells('A1:I1');
-    worksheet.mergeCells('A2:I2');
-    worksheet.mergeCells('A3:I3');
+    worksheet.mergeCells('A1:H1');
+    worksheet.mergeCells('A2:H2');
+    worksheet.mergeCells('A3:H3');
     worksheet.getCell('A1').value = 'PT. TRANSPORINDO AGUNG SEJAHTERA';
     worksheet.getCell('A2').value = 'LAPORAN KARYAWAN';
     worksheet.getCell('A3').value = 'Data Export';
-    worksheet.getCell('A1').alignment = {
-      horizontal: 'center',
-      vertical: 'middle',
-    };
-    worksheet.getCell('A2').alignment = {
-      horizontal: 'center',
-      vertical: 'middle',
-    };
-    worksheet.getCell('A3').alignment = {
-      horizontal: 'center',
-      vertical: 'middle',
-    };
-    worksheet.getCell('A1').font = { size: 14, bold: true };
-    worksheet.getCell('A2').font = { bold: true };
-    worksheet.getCell('A3').font = { bold: true };
+    ['A1', 'A2', 'A3'].forEach((cellKey, i) => {
+      worksheet.getCell(cellKey).alignment = {
+        horizontal: 'center',
+        vertical: 'middle',
+      };
+      worksheet.getCell(cellKey).font = {
+        name: 'Tahoma',
+        size: i === 0 ? 14 : 10,
+        bold: true,
+      };
+    });
 
-    const headers = ['NO.', 'NAMA', 'KETERANGAN', 'JABATAN', 'STATUS AKTIF'];
+    const headers = [
+      'NO.',
+      'JABATAN',
+      'KODEABSEN',
+      'KARYAWAN',
+      'NAMA',
+      'KETERANGAN',
+      'STATUSAKTIF',
+      'ABSEN',
+    ];
+
     headers.forEach((header, index) => {
       const cell = worksheet.getCell(5, index + 1);
       cell.value = header;
@@ -442,7 +762,10 @@ export class KaryawanService {
         fgColor: { argb: 'FFFF00' },
       };
       cell.font = { bold: true, name: 'Tahoma', size: 10 };
-      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.alignment = {
+        horizontal: index === 0 ? 'right' : 'center',
+        vertical: 'middle',
+      };
       cell.border = {
         top: { style: 'thin' },
         left: { style: 'thin' },
@@ -450,32 +773,61 @@ export class KaryawanService {
         right: { style: 'thin' },
       };
     });
+
     data.forEach((row, rowIndex) => {
       const currentRow = rowIndex + 6;
-
-      worksheet.getCell(currentRow, 1).value = rowIndex + 1;
-      worksheet.getCell(currentRow, 2).value = row.nama;
-      worksheet.getCell(currentRow, 3).value = row.keterangan;
-      worksheet.getCell(currentRow, 4).value = row.jabatan_nama;
-      worksheet.getCell(currentRow, 5).value = row.statusaktif_text;
-
-      for (let col = 1; col <= headers.length; col++) {
-        const cell = worksheet.getCell(currentRow, col);
+      const rowValues = [
+        rowIndex + 1,
+        row.jabatan_id_text,
+        row.kodeabsen,
+        row.karyawan_id,
+        row.nama,
+        row.keterangan,
+        row.statusaktif_text,
+        row.absen_id,
+      ];
+      rowValues.forEach((value, colIndex) => {
+        const cell = worksheet.getCell(currentRow, colIndex + 1);
+        cell.value = value ?? '';
         cell.font = { name: 'Tahoma', size: 10 };
+        cell.alignment = {
+          horizontal: colIndex === 0 ? 'right' : 'left',
+          vertical: 'middle',
+        };
         cell.border = {
           top: { style: 'thin' },
           left: { style: 'thin' },
           bottom: { style: 'thin' },
           right: { style: 'thin' },
         };
-      }
+      });
     });
 
-    worksheet.getColumn(1).width = 10;
-    worksheet.getColumn(2).width = 30;
-    worksheet.getColumn(3).width = 30;
-    worksheet.getColumn(4).width = 30;
-    worksheet.getColumn(5).width = 20;
+    worksheet.columns
+      .filter((c): c is Column => !!c)
+      .forEach((col) => {
+        let maxLength = 0;
+        col.eachCell({ includeEmpty: true }, (cell) => {
+          const cellValue = cell.value ? cell.value.toString() : '';
+          maxLength = Math.max(maxLength, cellValue.length);
+        });
+        col.width = maxLength + 2;
+      });
+
+    const adjustCols: number[] = [7];
+    adjustCols.forEach((colIndex) => {
+      const col = worksheet.getColumn(colIndex);
+      const currentWidth = col.width ?? 20;
+      col.width = Math.max(10, currentWidth / 2);
+    });
+
+    worksheet.getColumn(1).width = 6;
+
+    return Buffer.from(await workbook.xlsx.writeBuffer());
+  }
+
+  async exportToExcel(data: any[]) {
+    const buffer = await this.buildExcelBuffer(data);
 
     const tempDir = path.resolve(process.cwd(), 'tmp');
     if (!fs.existsSync(tempDir)) {
@@ -484,41 +836,10 @@ export class KaryawanService {
 
     const tempFilePath = path.resolve(
       tempDir,
-      `laporan_karyawan${Date.now()}.xlsx`,
+      `laporan_karyawan_${Date.now()}.xlsx`,
     );
-    await workbook.xlsx.writeFile(tempFilePath);
+    await fs.promises.writeFile(tempFilePath, buffer);
 
     return tempFilePath;
-  }
-  async checkValidasi(aksi: string, value: any, editedby: any, trx: any) {
-    try {
-      if (aksi === 'EDIT') {
-        const forceEdit = await this.locksService.forceEdit(
-          this.tableName,
-          value,
-          editedby,
-          trx,
-        );
-
-        return forceEdit;
-      } else if (aksi === 'DELETE') {
-        const getRelasi = await trx(this.tableName).where('id', value).first();
-        const validasi = {
-          status: 'success',
-          message: 'Data aman untuk dihapus.',
-        };
-        // const validasi = await this.globalService.checkUsed(
-        //   'pengeluaranheader',
-        //   'relasi_id',
-        //   getRelasi.relasi_id,
-        //   trx,
-        // );
-
-        return validasi;
-      }
-    } catch (error) {
-      console.error('Error di checkValidasi:', error);
-      throw new InternalServerErrorException('Failed to check validation');
-    }
   }
 }
