@@ -10,7 +10,7 @@ import {
   ConnectedSocket,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import { ReportJobStore } from './report-job.store';
+import { buildDoneExtras, ReportJobStore } from './report-job.store';
 
 export interface ReportProgressPayload {
   step: string;
@@ -18,6 +18,12 @@ export interface ReportProgressPayload {
   status: 'processing' | 'done' | 'error';
   downloadUrl?: string;
   error?: string;
+  /** Hanya di status done, hanya kalau modulnya punya text mode. */
+  textUrl?: string;
+  paperWidthMm?: number;
+  paperHeightMm?: number;
+  linesPerPage?: number;
+  cpi?: number;
 }
 
 @Injectable()
@@ -78,6 +84,10 @@ export class ReportGateway
         percent: 100,
         status: 'done',
         downloadUrl: `/report/download/${jobId}`,
+        // Isinya harus sama dengan emit langsung di ReportJobService — tanpa
+        // ini, laporan yang selesai lebih dulu daripada socket join kehilangan
+        // tab Text Mode-nya.
+        ...buildDoneExtras(jobId, job),
       });
     } else {
       this.logger.log(
@@ -101,8 +111,7 @@ export class ReportGateway
       return;
     }
 
-    const roomSize =
-      (this.server.adapter as any)?.rooms?.get(jobId)?.size ?? 0;
+    const roomSize = (this.server.adapter as any)?.rooms?.get(jobId)?.size ?? 0;
 
     if (roomSize === 0) {
       this.logger.warn(

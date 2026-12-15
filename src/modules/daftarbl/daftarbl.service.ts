@@ -51,13 +51,17 @@ export class DaftarblService {
       const sanitizedValue = String(search).trim();
       qb.where((query) => {
         searchFields.forEach((field) => {
-          if (['created_at', 'updated_at'].includes(field)) {
-            qb.orWhereRaw("to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
-              field,
-              `%${sanitizedValue}%`,
-            ]);
+          if (dateFields.includes(field)) {
+            // WAJIB `query`, bukan `qb`: `qb` adalah builder LUAR, dan syarat
+            // yang ditempelkan ke sana dari dalam callback grup tidak pernah
+            // ikut ter-render — pencarian global ke CREATED AT / UPDATED AT
+            // jadi diam-diam tidak punya syarat apa pun lalu balas 0 baris.
+            query.orWhereRaw(
+              "to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?",
+              [field, `%${sanitizedValue}%`],
+            );
           } else {
-            query.orWhere(field, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
           }
         });
       });
@@ -101,7 +105,8 @@ export class DaftarblService {
     const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
     switch (sortBy) {
       case 'statusaktif':
-        return { col: 'text', dir: 'asc' }; // findAll: hardcode 'asc' on jo.text
+        // Yang tampil di grid teksnya, bukan id parameter-nya.
+        return { col: 'text', dir };
       default:
         return { col: sortBy, dir };
     }
@@ -287,7 +292,7 @@ export class DaftarblService {
       query.modify((qb) => this.applyFilters(qb, safeFilters, search));
 
       if (sortBy === 'statusaktif') {
-        query.orderBy('jo.text', 'asc');
+        query.orderBy('jo.text', sortDirection);
       } else {
         query.orderBy(`jo.${sortBy}`, sortDirection);
       }
@@ -501,7 +506,7 @@ export class DaftarblService {
       .modify((qb: any) => this.applyFilters(qb, safeFilters, search));
 
     if (sortBy === 'statusaktif') {
-      query.orderBy('jo.text', 'asc');
+      query.orderBy('jo.text', sortDirection);
     } else {
       query.orderBy(`jo.${sortBy}`, sortDirection);
     }

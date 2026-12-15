@@ -7,10 +7,11 @@ import { isRecordExistCI } from 'src/utils/utils.service';
 const baseFields = {
   nama: z.string().trim().min(1, { message: 'Nama Wajib Diisi' }).max(100),
   keterangan: z.string().min(1, { message: 'Keterangan Wajib Diisi' }).max(100),
-  statusaktif: z.string()
-    .min(1, { message: 'Status Aktif Wajib Diisi' }),
+  statusaktif: z.string().min(1, { message: 'Status Aktif Wajib Diisi' }),
+  // Hanya label tampilan dari lookup; ikut dikirim form, tidak disimpan.
+  statusaktif_text: z.string().nullable().optional(),
   // modifiedby diisi di backend, optional di request body
-  modifiedby: z.string().max(200).optional(),
+  modifiedby: z.string().nullable().optional(),
 };
 
 // ------------------------
@@ -23,7 +24,11 @@ export const CreateJenisProsesFeeSchema = z
   })
   .superRefine(async (data, ctx) => {
     // Cek unik hanya untuk create (excludeId tidak ada)
-    const existsName = await isRecordExistCI('nama', data.nama, 'jenisprosesfee');
+    const existsName = await isRecordExistCI(
+      'nama',
+      data.nama,
+      'jenisprosesfee',
+    );
     if (existsName) {
       ctx.addIssue({
         path: ['nama'],
@@ -43,8 +48,11 @@ export type CreateJenisProsesFeeDto = z.infer<
 export const UpdateJenisProsesFeeSchema = z
   .object({
     ...baseFields,
-    id: z.string().optional(),
-    // Field atau aturan khusus update bisa ditambah di sini
+    // .nullable(): form mengirim id null (bukan undefined) saat belum terisi,
+    // dan .optional() saja menolaknya -> SIMPAN diam tanpa pesan. id di db ini
+    // varchar UUID, jangan z.number(): self-exclude di isRecordExistCI meleset
+    // sehingga edit tanpa ganti nama salah dianggap "nama sudah ada".
+    id: z.string().nullable().optional(),
   })
   .superRefine(async (data, ctx) => {
     // Exclude diri sendiri dari pengecekan unik
@@ -52,7 +60,7 @@ export const UpdateJenisProsesFeeSchema = z
       'nama',
       data.nama,
       'jenisprosesfee',
-      data.id,
+      data.id ?? undefined,
     );
 
     if (existsName) {

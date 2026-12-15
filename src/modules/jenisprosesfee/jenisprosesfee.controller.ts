@@ -36,10 +36,24 @@ import { JenisprosesfeeService } from './jenisprosesfee.service';
 import { InjectMethodPipe } from 'src/common/pipes/inject-method.pipe';
 import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
 import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
+import { ReportJobService } from 'src/common/report/report-job.service';
+import { ExportJobService } from 'src/common/report/export-job.service';
+import {
+  ReportJenisProsesFeeDto,
+  ReportJenisProsesFeeSchema,
+} from './dto/report-jenisprosesfee.dto';
+import {
+  ExportJenisProsesFeeDto,
+  ExportJenisProsesFeeSchema,
+} from './dto/export-jenisprosesfee.dto';
 
 @Controller('jenisprosesfee')
 export class JenisprosesfeeController {
-  constructor(private readonly jenisprosesfeeService: JenisprosesfeeService) {}
+  constructor(
+    private readonly jenisprosesfeeService: JenisprosesfeeService,
+    private readonly exportJobService: ExportJobService,
+    private readonly reportJobService: ReportJobService,
+  ) {}
 
   @UseGuards(AuthGuard)
   @Post()
@@ -111,9 +125,9 @@ export class JenisprosesfeeController {
       return result;
     } catch (error) {
       trx.rollback();
-      console.error('Error fetching all jenis biaya marketing:', error);
+      console.error('Error fetching all jenis proses fee:', error);
       throw new InternalServerErrorException(
-        'Failed to fetch jenis biaya marketing',
+        'Failed to fetch jenis proses fee',
       );
     }
   }
@@ -135,11 +149,7 @@ export class JenisprosesfeeController {
     try {
       data.modifiedby = req.user?.user?.username || 'unknown';
 
-      const result = await this.jenisprosesfeeService.update(
-        dataId,
-        data,
-        trx,
-      );
+      const result = await this.jenisprosesfeeService.update(dataId, data, trx);
 
       await trx.commit();
       return result;
@@ -222,6 +232,46 @@ export class JenisprosesfeeController {
     }
   }
 
+  /**
+   * Export Excel di background: balas jobId, progres lewat socket, file
+   * diambil di GET /report/download/:jobId. Baris di-stream dari Postgres
+   * supaya export seluruh tabel tidak menahan request sampai selesai.
+   */
+  @UseGuards(AuthGuard)
+  @Post('export')
+  async exportBackground(
+    @Body(new ZodValidationPipe(ExportJenisProsesFeeSchema))
+    body: ExportJenisProsesFeeDto,
+  ) {
+    const { search, filters, sortBy, sortDirection } = body;
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp =
+      `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+      `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+    const queryParams = {
+      search,
+      filters: (filters ?? {}) as Record<string, string | number>,
+      sort: {
+        sortBy: sortBy || 'nama',
+        sortDirection: (sortDirection || 'asc') as 'asc' | 'desc',
+      },
+    };
+
+    return this.exportJobService.start({
+      filename: `laporan_jenisprosesfee_${stamp}.xlsx`,
+      countRows: () =>
+        this.jenisprosesfeeService.countExportRows(queryParams, dbMssql),
+      streamRows: () =>
+        this.jenisprosesfeeService
+          .buildExportQuery(queryParams, dbMssql)
+          .stream(),
+      sheet: this.jenisprosesfeeService.exportSheet,
+    });
+  }
+
   @Get('/export')
   async exportToExcel(@Query() params: any, @Res() res: Response) {
     try {
@@ -250,8 +300,89 @@ export class JenisprosesfeeController {
     }
   }
 
+  /** Cetak LaporanJenisProsesFee.mrt di background; PDF diambil di GET /report/download/:jobId. */
+  @UseGuards(AuthGuard)
+  @Post('report')
+  async report(
+    @Body(new ZodValidationPipe(ReportJenisProsesFeeSchema))
+    body: ReportJenisProsesFeeDto,
+    @Req() req,
+  ) {
+    const { mrtName, search, filters, sortBy, sortDirection, judullaporan } =
+      body;
+    const username = req.user?.user?.username ?? 'unknown';
+
+    return this.reportJobService.start({
+      mrtName,
+      // Tanpa transaksi: pembacaan murni, dan job render bisa lama.
+      loadData: () =>
+        this.jenisprosesfeeService.loadReportData(
+          {
+            search,
+            filters: (filters ?? {}) as Record<string, string | number>,
+            sort: {
+              sortBy: sortBy || 'nama',
+              sortDirection: sortDirection || 'asc',
+            },
+          },
+          { username, judullaporan },
+          dbMssql,
+        ),
+    });
+  }
+
+  @Post('/export-byselect')
+  async exportToExcelBySelect(
+    @Body() ids: { id: string }[],
+    @Res() res: Response,
+  ) {
+    try {
+      const data = await this.jenisprosesfeeService.findAllByIds(ids);
+
+      if (!Array.isArray(data)) {
+        throw new Error('Data is not an array or is undefined');
+      }
+
+      const tempFilePath = await this.jenisprosesfeeService.exportToExcel(data);
+      const fileStream = fs.createReadStream(tempFilePath);
+
+      res.setHeader(
+        'Content-Type',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="laporan_jenisprosesfee.xlsx"',
+      );
+
+      fileStream.pipe(res);
+    } catch (error) {
+      console.error('Error exporting to Excel:', error);
+      res.status(500).send('Failed to export file');
+    }
+  }
+
+  @Post('report-byselect')
+  async findAllByIds(@Body() ids: { id: string }[]) {
+    return this.jenisprosesfeeService.findAllByIds(ids);
+  }
+
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.jenisprosesfeeService.findOne(id);
+  async findOne(@Param('id') id: string) {
+    const trx = await dbMssql.transaction();
+    try {
+      const result = await this.jenisprosesfeeService.getById(id, trx);
+      if (!result) {
+        throw new Error('Data not found');
+      }
+
+      await trx.commit();
+      return result;
+    } catch (error) {
+      console.error('Error fetching data by id:', error);
+
+      await trx.rollback();
+      throw new Error('Failed to fetch data by id');
+    }
   }
 }

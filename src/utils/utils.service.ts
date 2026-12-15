@@ -829,7 +829,11 @@ export class UtilsService {
             `CASE WHEN acos.method = 'GET' THEN LOWER(acos.class) ELSE NULL END AS url`,
           ),
           'menus.icon',
-          'menus.isactive as isActive',
+          // Tidak ada kolom `isactive` di Postgres (sisa MSSQL) — yang ada
+          // `statusaktif`. Query ini SELALU melempar 42703 sebelumnya, dan
+          // karena ia dipanggil di jalur simpan userrole/useracl/roleacl,
+          // setiap SIMPAN role gagal dengan pesan generik. `isActive` pun tidak
+          // pernah dibaca: buildMenuString menyaring lewat abilities, bukan ini.
           'menus.parentid as parentId',
           'menus.order',
         )
@@ -842,7 +846,9 @@ export class UtilsService {
       return formattedMenus;
     } catch (error) {
       console.error('Error fetching menu sidebar data:', error);
-      throw new Error('Failed to fetch menu sidebar data');
+      // Pesan Indonesia: 'Failed ...' kena TECHNICAL_SIGNALS dan disamarkan
+      // SafeExceptionFilter jadi pesan generik, jadi user tidak dapat petunjuk.
+      throw new Error('GAGAL MENYUSUN MENU SIDEBAR.');
     }
   }
 
@@ -978,6 +984,20 @@ export async function isRecordExistCI(
   table: string,
   excludeId?: number | string,
 ): Promise<boolean> {
+  const existingRecord = await findRecordCI(column, value, table, excludeId);
+  return existingRecord !== undefined;
+}
+
+// Sama dengan isRecordExistCI tapi memulangkan BARISNYA, supaya pesan validasi
+// bisa menyebut baris mana yang bentrok. Tanpa itu, bentrok dengan baris LAIN
+// yang kebetulan bernama sama terbaca seperti "kok nama saya sendiri ditolak" —
+// padahal self-exclude lewat excludeId sudah jalan.
+export async function findRecordCI(
+  column: string,
+  value: string,
+  table: string,
+  excludeId?: number | string,
+): Promise<any | undefined> {
   const query = dbMssql(table).whereRaw('lower(trim(??)) = lower(trim(?))', [
     column,
     value,
@@ -988,8 +1008,7 @@ export async function isRecordExistCI(
     query.whereNot('id', excludeId);
   }
 
-  const existingRecord = await query.first();
-  return existingRecord !== undefined;
+  return query.first();
 }
 export function convertToDateFormat(dateString) {
   const [day, month, year] = dateString.split('-');

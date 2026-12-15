@@ -68,6 +68,9 @@ import { SandarkapalModule } from './modules/sandarkapal/sandarkapal.module';
 import { ManagermarketingheaderModule } from './modules/managermarketingheader/managermarketingheader.module';
 import { ManagermarketingdetailModule } from './modules/managermarketingdetail/managermarketingdetail.module';
 import { DaftarblModule } from './modules/daftarbl/daftarbl.module';
+import { PengeluaranemklgantungheaderModule } from './modules/pengeluaranemklgantungheader/pengeluaranemklgantungheader.module';
+import { PengeluaranemklgantungdetailModule } from './modules/pengeluaranemklgantungdetail/pengeluaranemklgantungdetail.module';
+import { PengeluaranemklgantungModule } from './modules/pengeluaranemklgantung/pengeluaranemklgantung.module';
 import { JenisbiayamarketingModule } from './modules/jenisbiayamarketing/jenisbiayamarketing.module';
 import { MarketinggroupModule } from './modules/marketinggroup/marketinggroup.module';
 import { MarketingModule } from './modules/marketing/marketing.module';
@@ -213,6 +216,9 @@ import { AsuransiModule } from './modules/asuransi/asuransi.module';
     ManagermarketingheaderModule,
     ManagermarketingdetailModule,
     DaftarblModule,
+    PengeluaranemklgantungModule,
+    PengeluaranemklgantungheaderModule,
+    PengeluaranemklgantungdetailModule,
     JenisbiayamarketingModule,
     MarketinggroupModule,
     MarketingModule,

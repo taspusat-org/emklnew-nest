@@ -96,17 +96,35 @@ export class ShippingInstructionController {
   //@SHIPPING-INSTRUCTION
   @UsePipes(new ZodValidationPipe(FindAllSchema))
   async findAll(@Query() query: FindAllDto) {
-    const { search, page, limit, sortBy, sortDirection, isLookUp, ...filters } =
-      query;
+    // customOffset WAJIB ikut di-destructure. Sisa query masuk ke `...filters`
+    // dan diperlakukan sebagai filter kolom — kalau tidak dikeluarkan di sini,
+    // grid akan memfilter kolom bernama "customOffset" yang tidak ada.
+    const {
+      search,
+      page,
+      limit,
+      sortBy,
+      sortDirection,
+      isLookUp,
+      customOffset,
+      ...filters
+    } = query as typeof query & { customOffset?: string | number };
 
     const sortParams = {
       sortBy: sortBy || 'nobukti',
       sortDirection: sortDirection || 'asc',
     };
 
+    const offsetAngka = Number(customOffset);
     const pagination = {
       page: page || 1,
       limit: limit === 0 || !limit ? undefined : limit,
+      customOffset:
+        customOffset !== undefined &&
+        Number.isFinite(offsetAngka) &&
+        offsetAngka >= 0
+          ? offsetAngka
+          : undefined,
     };
 
     const params: FindAllParams = {
@@ -264,64 +282,18 @@ export class ShippingInstructionController {
       mrtName,
       loadData: async () => {
         const trx = await dbMssql.transaction();
-        let result: any;
         try {
-          result = await this.shippingInstructionService.findOne(
+          const hasil = await this.shippingInstructionService.loadReportData(
             String(id),
+            { username, judullaporan, cabang, pelabuhan },
             trx,
           );
           await trx.commit();
+          return hasil;
         } catch (error) {
           await trx.rollback();
           throw error;
         }
-
-        const header = Array.isArray(result?.data?.header)
-          ? result.data.header
-          : [];
-        const detail = Array.isArray(result?.data?.detail)
-          ? result.data.detail
-          : [];
-
-        // Satu baris per rincian, kolom detail induknya ikut diulang —
-        // bentuk yang sama dengan yang dipakai template .mrt.
-        const detailRows = detail.flatMap((item: any) =>
-          (item.rincian || []).map((rincian: any) => ({
-            ...item,
-            rincian_id: rincian.id,
-            rincian_comodity: rincian.comodity,
-            rincian_keterangan: rincian.keterangan,
-            rincian_nocontainer: rincian.nocontainer,
-            rincian_noseal: rincian.noseal,
-            rincian_orderan_muatan: rincian.orderanmuatan_nobukti,
-            rincian_shipper_nama: rincian.shipper_nama,
-            rincian_shippinginstructiondetail_id:
-              rincian.shippinginstructiondetail_id,
-            rincian_shippinginstructiondetail_nobukti:
-              rincian.shippinginstructiondetail_nobukti,
-          })),
-        );
-
-        const now = new Date();
-        const pad = (n: number) => String(n).padStart(2, '0');
-        const tglcetak =
-          `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
-          `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-
-        // Kolom tambahan di bawah dipakai header template .mrt.
-        return {
-          data: header.map((row: any) => ({
-            ...row,
-            judullaporan: judullaporan ?? 'PT. TRANSPORINDO AGUNG SEJAHTERA',
-            usercetak: username,
-            tglcetak,
-            judul: 'EKSPEDISI MUATAN KAPAL LAUT',
-            judul2: 'SHIPPING INSTRUCTION',
-            cabang,
-            pelabuhan,
-          })),
-          detail: detailRows,
-        };
       },
     });
   }

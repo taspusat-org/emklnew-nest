@@ -378,9 +378,7 @@ export class ShippingInstructionDetailService {
   };
 
   private columnFor(key: string): string {
-    return (
-      ShippingInstructionDetailService.ALIASED_COLUMNS[key] ?? `p.${key}`
-    );
+    return ShippingInstructionDetailService.ALIASED_COLUMNS[key] ?? `p.${key}`;
   }
 
   /**
@@ -547,7 +545,7 @@ export class ShippingInstructionDetailService {
   }
 
   update(
-    id: number,
+    id: string,
     updateShippingInstructionDetailDto: UpdateShippingInstructionDetailDto,
   ) {
     return `This action updates a #${id} shippingInstructionDetail`;

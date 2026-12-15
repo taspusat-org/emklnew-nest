@@ -378,7 +378,7 @@ export class ShippingInstructionDetailRincianService {
   }
 
   update(
-    id: number,
+    id: string,
     updateShippingInstructionDetailRincianDto: UpdateShippingInstructionDetailRincianDto,
   ) {
     return `This action updates a #${id} shippingInstructionDetailRincian`;
