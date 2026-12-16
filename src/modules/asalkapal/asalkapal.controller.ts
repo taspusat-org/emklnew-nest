@@ -16,31 +16,47 @@
   InternalServerErrorException,
   Res,
 } from '@nestjs/common';
+import { Response } from 'express';
+import * as fs from 'fs';
 import { AsalkapalService } from './asalkapal.service';
 import {
   CreateAsalKapalDto,
   CreateAsalKapalSchema,
 } from './dto/create-asalkapal.dto';
-import { dbMssql } from 'src/common/utils/db';
-import { AuthGuard } from '../auth/auth.guard';
 import {
   UpdateAsalKapalDto,
   UpdateAsalKapalSchema,
 } from './dto/update-asalkapal.dto';
+import {
+  ExportAsalKapalDto,
+  ExportAsalKapalSchema,
+} from './dto/export-asalkapal.dto';
+import { dbMssql } from 'src/common/utils/db';
+import { AuthGuard } from '../auth/auth.guard';
 import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
+import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
 import {
   FindAllDto,
   FindAllParams,
   FindAllSchema,
 } from 'src/common/interfaces/all.interface';
-import { Response } from 'express';
-import * as fs from 'fs';
-import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
-import { isRecordExist } from 'src/utils/utils.service';
+import { ExportJobService } from 'src/common/report/export-job.service';
+import { ReportJobService } from 'src/common/report/report-job.service';
+import { ReportAsalKapalDto, ReportAsalKapalSchema } from './dto/report-asalkapal.dto';
+
+const isLockTimeout = (error: any): boolean =>
+  error?.code === '55P03' ||
+  error?.number === 1222 ||
+  error?.originalError?.info?.number === 1222 ||
+  /lock (request time out|timeout)/i.test(error?.message ?? '');
 
 @Controller('asalkapal')
 export class AsalkapalController {
-  constructor(private readonly asalkapalService: AsalkapalService) {}
+  constructor(
+    private readonly asalkapalService: AsalkapalService,
+    private readonly exportJobService: ExportJobService,
+    private readonly reportJobService: ReportJobService,
+  ) {}
 
   @UseGuards(AuthGuard)
   @Post()
@@ -58,22 +74,20 @@ export class AsalkapalController {
       data.modifiedby = req.user?.user?.username || 'unknown';
 
       const result = await this.asalkapalService.create(data, trx);
-
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
-      console.error('Error while creating type asalkapal in controller', error);
+      console.error('Error while creating asalkapal in controller', error);
 
       if (error instanceof HttpException) {
-        throw error; // If it's already a HttpException, rethrow it
+        throw error;
       }
 
-      // Generic error handling, if something unexpected happens
       throw new HttpException(
         {
           statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: 'Failed to create asalkapal',
+          message: 'Failed to create asal kapal',
         },
         HttpStatus.INTERNAL_SERVER_ERROR,
       );
@@ -87,33 +101,22 @@ export class AsalkapalController {
     const { search, page, limit, sortBy, sortDirection, isLookUp, ...filters } =
       query;
 
-    const sortParams = {
-      sortBy: sortBy || 'id',
-      sortDirection: sortDirection || 'asc',
-    };
-
-    const pagination = {
-      page: page || 1,
-      limit: limit === 0 || !limit ? undefined : limit,
-    };
-
     const params: FindAllParams = {
       search,
       filters,
-      pagination,
-      sort: sortParams as { sortBy: string; sortDirection: 'asc' | 'desc' },
+      pagination: {
+        page: page || 1,
+        limit: limit === 0 || !limit ? undefined : limit,
+      },
+      sort: {
+        sortBy: sortBy || 'cabang',
+        sortDirection: sortDirection || 'asc',
+      },
       isLookUp: isLookUp === 'true',
     };
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.asalkapalService.findAll(params, trx);
-      trx.commit();
-      return result;
-    } catch (error) {
-      trx.rollback();
-      console.error('Error fetching all asalkapals:', error);
-      throw new InternalServerErrorException('Failed to fetch asalkapals');
-    }
+    // Endpoint baca tanpa transaksi: transaksi menahan satu koneksi pool
+    // selama request, sementara grid menembak beberapa halaman sekaligus.
+    return this.asalkapalService.findAll(params, dbMssql);
   }
 
   @UseGuards(AuthGuard)
@@ -130,13 +133,31 @@ export class AsalkapalController {
       data.modifiedby = req.user?.user?.username || 'unknown';
 
       const result = await this.asalkapalService.update(id, data, trx);
-
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
       console.error('Error updating asalkapal in controller:', error);
-      throw new Error('Failed to update asalkapal');
+
+      if (error instanceof HttpException) throw error;
+
+      if (isLockTimeout(error)) {
+        throw new HttpException(
+          {
+            statusCode: HttpStatus.CONFLICT,
+            message: 'Data sedang diproses transaksi lain, silakan coba lagi.',
+          },
+          HttpStatus.CONFLICT,
+        );
+      }
+
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
+          message: 'Failed to update asal kapal',
+        },
+        HttpStatus.INTERNAL_SERVER_ERROR,
+      );
     }
   }
 
@@ -166,8 +187,71 @@ export class AsalkapalController {
         throw error;
       }
 
-      throw new InternalServerErrorException('Failed to delete asalkapal');
+      throw new InternalServerErrorException('Failed to delete asal kapal');
     }
+  }
+
+  /** Cetak LaporanAsalKapal.mrt di background; PDF diambil di GET /report/download/:jobId. */
+  @UseGuards(AuthGuard)
+  @Post('report')
+  report(
+    @Body(new ZodValidationPipe(ReportAsalKapalSchema)) body: ReportAsalKapalDto,
+    @Req() req,
+  ) {
+    const { mrtName, search, filters, sortBy, sortDirection, judullaporan } =
+      body;
+    const username = req.user?.user?.username ?? 'unknown';
+
+    return this.reportJobService.start({
+      mrtName,
+      // Tanpa transaksi: pembacaan murni, dan job render bisa lama.
+      loadData: () =>
+        this.asalkapalService.loadReportData(
+          {
+            search,
+            filters: (filters ?? {}) as Record<string, string | number>,
+            sort: {
+              sortBy: sortBy || 'nama',
+              sortDirection: sortDirection || 'asc',
+            },
+          },
+          { username, judullaporan },
+          dbMssql,
+        ),
+    });
+  }
+
+  @UseGuards(AuthGuard)
+  @Post('export')
+  exportBackground(
+    @Body(new ZodValidationPipe(ExportAsalKapalSchema))
+    body: ExportAsalKapalDto,
+  ): { jobId: string } {
+    const { search, filters, sortBy, sortDirection } = body;
+
+    const now = new Date();
+    const pad = (n: number): string => String(n).padStart(2, '0');
+    const stamp =
+      `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+      `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+    const queryParams: Pick<FindAllParams, 'search' | 'filters' | 'sort'> = {
+      search,
+      filters: (filters ?? {}) as Record<string, string | number>,
+      sort: {
+        sortBy: sortBy || 'cabang',
+        sortDirection: sortDirection || 'asc',
+      },
+    };
+
+    return this.exportJobService.start({
+      filename: `laporan_asalkapal_${stamp}.xlsx`,
+      countRows: () =>
+        this.asalkapalService.countExportRows(queryParams, dbMssql),
+      streamRows: () =>
+        this.asalkapalService.buildExportQuery(queryParams, dbMssql).stream(),
+      sheet: this.asalkapalService.exportSheet,
+    });
   }
 
   @Post('report-byselect')
@@ -185,7 +269,6 @@ export class AsalkapalController {
       }
 
       const tempFilePath = await this.asalkapalService.exportToExcel(data);
-
       const fileStream = fs.createReadStream(tempFilePath);
 
       res.setHeader(
@@ -211,13 +294,7 @@ export class AsalkapalController {
   ) {
     try {
       const data = await this.asalkapalService.findAllByIds(ids);
-
-      if (!Array.isArray(data)) {
-        throw new Error('Data is not an array or is undefined.');
-      }
-
       const tempFilePath = await this.asalkapalService.exportToExcel(data);
-
       const fileStream = fs.createReadStream(tempFilePath);
 
       res.setHeader(
@@ -238,20 +315,6 @@ export class AsalkapalController {
 
   @Get(':id')
   async findOne(@Param('id') id: string) {
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.asalkapalService.getById(id, trx);
-      if (!result) {
-        throw new Error('Data not found');
-      }
-
-      await trx.commit();
-      return result;
-    } catch (error) {
-      console.error('Error fetching data by id:', error);
-
-      await trx.rollback();
-      throw new Error('Failed to fetch data by id');
-    }
+    return this.asalkapalService.getById(id, dbMssql);
   }
 }
