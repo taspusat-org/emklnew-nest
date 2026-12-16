@@ -23,6 +23,11 @@ import { PengeluaranemkldetailService } from '../pengeluaranemkldetail/pengeluar
 import { PengeluaranheaderService } from '../pengeluaranheader/pengeluaranheader.service';
 import { HutangheaderService } from '../hutangheader/hutangheader.service';
 
+// pengeluaranemkl.id bertipe TEXT sejak migrasi uuid v7, tetapi nilainya masih
+// nomor urut lama. Membandingkannya dengan angka 1 memicu
+// "operator does not exist: text = integer" dan endpoint balas 500.
+const PINJAMAN_EMKL_ID = '1'; // pengeluaranemkl.nama = 'PINJAMAN EMKL'
+
 @Injectable()
 export class PengeluaranemklheaderService implements OnModuleInit {
   private pengeluaranheaderService: PengeluaranheaderService;
@@ -1037,9 +1042,9 @@ export class PengeluaranemklheaderService implements OnModuleInit {
       await trx.schema.createTable(temp, (t) => {
         t.string('nobukti');
         t.date('tglbukti');
-        t.bigInteger('sisa').nullable();
-        t.bigInteger('sudah_dibayar').nullable(); // Tambahkan field sudah dibayar
-        t.bigInteger('jumlahpinjaman').nullable(); // Tambahkan field totalpinjaman
+        t.decimal('sisa', 15, 2).nullable();
+        t.decimal('sudah_dibayar', 15, 2).nullable(); // Tambahkan field sudah dibayar
+        t.decimal('jumlahpinjaman', 15, 2).nullable(); // Tambahkan field totalpinjaman
         t.text('keterangan').nullable();
       });
 
@@ -1068,7 +1073,7 @@ export class PengeluaranemklheaderService implements OnModuleInit {
             'pgh.id',
             'ped.pengeluaranemklheader_id',
           )
-          .where('pgh.pengeluaranemkl_id', 1)
+          .where('pgh.pengeluaranemkl_id', PINJAMAN_EMKL_ID)
           .whereBetween('pgh.tglbukti', [tglDariFormatted, tglSampaiFormatted])
           .groupBy('ped.nobukti', 'pgh.tglbukti', 'pgh.nobukti')
           .orderBy('pgh.tglbukti', 'asc')
@@ -1098,30 +1103,50 @@ export class PengeluaranemklheaderService implements OnModuleInit {
     }
   }
 
+  // Tabel bantu di sini dibuat sebagai tabel BIASA, bukan TEMPORARY, jadi ia
+  // tetap tertinggal di schema public setelah transaksi di-commit. Tanpa
+  // pembersihan ini setiap pembukaan form menambah satu tabel baru.
+  private async buangTempTable(trx: any, ...nama: string[]) {
+    for (const t of nama) {
+      if (!t) continue;
+      try {
+        await trx.schema.dropTableIfExists(t);
+      } catch (error) {
+        console.error(`Gagal membuang tabel bantu ${t}:`, error?.message);
+      }
+    }
+  }
+
   async getPengembalianPinjaman(id: any, dari: any, sampai: any, trx: any) {
+    let tempPribadi = '';
+    let tempAll = '';
+    let temp = '';
     try {
       // Sumber data
-      const tempPribadi = await this.createTempPengembalianPinjaman(
+      tempPribadi = await this.createTempPengembalianPinjaman(
         id,
         dari,
         sampai,
         trx,
       );
-      const tempAll = await this.createTempPengembalian(id, dari, sampai, trx);
+      tempAll = await this.createTempPengembalian(id, dari, sampai, trx);
 
       // Temp final
-      const temp = 'tempGet' + Math.random().toString(36).substring(2, 8);
+      // HARUS huruf kecil semua. Nama bercampur huruf besar dikutip knex pada
+      // sebagian query tetapi dibiarkan polos pada potongan raw di bawah, dan
+      // Postgres melipat yang polos jadi huruf kecil -> "missing FROM-clause".
+      temp = 'tempget' + Math.random().toString(36).substring(2, 8);
 
       await trx.schema.createTable(temp, (t) => {
-        t.bigInteger('penerimaanemklheader_id').nullable();
+        t.text('penerimaanemklheader_id').nullable();
         t.string('nobukti');
         t.date('tglbukti').nullable();
         t.string('keterangan').nullable();
-        t.bigInteger('sisa').nullable();
-        t.bigInteger('bayar').nullable();
+        t.decimal('sisa', 15, 2).nullable();
+        t.decimal('bayar', 15, 2).nullable();
         // kolom baru:
-        t.bigInteger('sudah_dibayar').nullable();
-        t.bigInteger('jumlahpinjaman').nullable();
+        t.decimal('sudah_dibayar', 15, 2).nullable();
+        t.decimal('jumlahpinjaman', 15, 2).nullable();
       });
 
       // Baris yang terkait dengan penerimaan (ada bayar)
@@ -1197,6 +1222,8 @@ export class PengeluaranemklheaderService implements OnModuleInit {
     } catch (error) {
       console.error('Error fetching data:', error);
       throw new Error('Failed to fetch data');
+    } finally {
+      await this.buangTempTable(trx, tempPribadi, tempAll, temp);
     }
   }
 
@@ -1210,7 +1237,7 @@ export class PengeluaranemklheaderService implements OnModuleInit {
       await trx.schema.createTable(temp, (t) => {
         t.string('nobukti');
         t.date('tglbukti');
-        t.bigInteger('sisa').nullable();
+        t.decimal('sisa', 15, 2).nullable();
         t.text('keterangan').nullable();
       });
 
@@ -1233,7 +1260,7 @@ export class PengeluaranemklheaderService implements OnModuleInit {
             'kg.nobukti not in (select pengeluaranemkl_nobukti from penerimaanemkldetail where penerimaanemklheader_id=?)',
             [id],
           )
-          .where('kg.pengeluaranemkl_id', 1)
+          .where('kg.pengeluaranemkl_id', PINJAMAN_EMKL_ID)
           .whereBetween('kg.tglbukti', [tglDariFormatted, tglSampaiFormatted])
           .groupBy('kd.nobukti', 'kg.tglbukti'),
       );
@@ -1256,12 +1283,12 @@ export class PengeluaranemklheaderService implements OnModuleInit {
 
       // Create temp table for 'pengembalian2'
       await trx.schema.createTable(temp, (t) => {
-        t.bigInteger('penerimaanemklheader_id').nullable();
+        t.text('penerimaanemklheader_id').nullable();
         t.string('nobukti');
         t.date('tglbukti');
-        t.bigInteger('bayar').nullable();
+        t.decimal('bayar', 15, 2).nullable();
         t.string('keterangan').nullable();
-        t.bigInteger('sisa').nullable();
+        t.decimal('sisa', 15, 2).nullable();
       });
 
       // Insert data into temp table for 'pengembalian2'
@@ -1295,7 +1322,7 @@ export class PengeluaranemklheaderService implements OnModuleInit {
             'pgh.id',
             'pgd.penerimaanemklheader_id',
           )
-          .where('kg.pengeluaranemkl_id', 1)
+          .where('kg.pengeluaranemkl_id', PINJAMAN_EMKL_ID)
           .whereBetween('kg.tglbukti', [tglDariFormatted, tglSampaiFormatted])
           .where('pgd.penerimaanemklheader_id', id)
           .groupBy(
@@ -1328,9 +1355,9 @@ export class PengeluaranemklheaderService implements OnModuleInit {
       await trx.schema.createTable(temp, (t) => {
         t.string('nobukti');
         t.date('tglbukti');
-        t.bigInteger('sisa').nullable();
-        t.bigInteger('sudah_dibayar').nullable();
-        t.bigInteger('jumlahpinjaman').nullable();
+        t.decimal('sisa', 15, 2).nullable();
+        t.decimal('sudah_dibayar', 15, 2).nullable();
+        t.decimal('jumlahpinjaman', 15, 2).nullable();
         t.text('keterangan').nullable();
         t.string('transaksilain_nobukti').nullable();
         t.string('transaksibiaya_nobukti').nullable();
@@ -1484,18 +1511,21 @@ export class PengeluaranemklheaderService implements OnModuleInit {
       );
 
       // Temp final
-      const temp = 'tempGet' + Math.random().toString(36).substring(2, 8);
+      // HARUS huruf kecil semua. Nama bercampur huruf besar dikutip knex pada
+      // sebagian query tetapi dibiarkan polos pada potongan raw di bawah, dan
+      // Postgres melipat yang polos jadi huruf kecil -> "missing FROM-clause".
+      const temp = 'tempget' + Math.random().toString(36).substring(2, 8);
 
       await trx.schema.createTable(temp, (t) => {
-        t.bigInteger('penerimaanemklheader_id').nullable();
+        t.text('penerimaanemklheader_id').nullable();
         t.string('nobukti');
         t.date('tglbukti').nullable();
         t.string('keterangan').nullable();
-        t.bigInteger('sisa').nullable();
-        t.bigInteger('bayar').nullable();
+        t.decimal('sisa', 15, 2).nullable();
+        t.decimal('bayar', 15, 2).nullable();
         // kolom baru:
-        t.bigInteger('sudah_dibayar').nullable();
-        t.bigInteger('jumlahpinjaman').nullable();
+        t.decimal('sudah_dibayar', 15, 2).nullable();
+        t.decimal('jumlahpinjaman', 15, 2).nullable();
       });
 
       // Baris yang terkait dengan penerimaan (ada bayar)
@@ -1589,7 +1619,7 @@ export class PengeluaranemklheaderService implements OnModuleInit {
       await trx.schema.createTable(temp, (t) => {
         t.string('nobukti');
         t.date('tglbukti');
-        t.bigInteger('sisa').nullable();
+        t.decimal('sisa', 15, 2).nullable();
         t.text('keterangan').nullable();
       });
 
@@ -1630,12 +1660,12 @@ export class PengeluaranemklheaderService implements OnModuleInit {
 
       // Create temp table for 'pengembalian2'
       await trx.schema.createTable(temp, (t) => {
-        t.bigInteger('penerimaanemklheader_id').nullable();
+        t.text('penerimaanemklheader_id').nullable();
         t.string('nobukti');
         t.date('tglbukti');
-        t.bigInteger('bayar').nullable();
+        t.decimal('bayar', 15, 2).nullable();
         t.string('keterangan').nullable();
-        t.bigInteger('sisa').nullable();
+        t.decimal('sisa', 15, 2).nullable();
       });
       await trx(temp).insert(
         trx

@@ -302,13 +302,8 @@ export class BookingOrderanHeaderService {
       //   trx,
       // );
 
-      // Posisi kursor pasca-simpan dihitung boilerplate resolveGridPosition
-      // (COUNT + window), BUKAN dengan menarik seluruh daftar terfilter ke
-      // memori lalu findIndex. Versi lama memakai findAll({ limit: 0 }) —
-      // di 100rb baris itu berarti satu full scan tiap kali simpan — dan
-      // mengambil pageNumber dari pagination.currentPage, yaitu halaman yang
-      // SEDANG dibuka grid, bukan halaman tempat baris hasil simpan berada.
-      // Itulah sebabnya kursor melompat ke atas setelah simpan.
+      // Posisi dihitung lewat COUNT, bukan findAll({ limit: 0 }) + findIndex;
+      // pageNumber-nya halaman tempat baris ini mendarat, bukan currentPage.
       const posisi = await serviceFindAll.resolveGridPosition(
         trx,
         bookingOrderanId,
@@ -317,6 +312,16 @@ export class BookingOrderanHeaderService {
 
       return { id: bookingOrderanId, ...posisi };
     } catch (error) {
+      // Tanpa cabang ini, NotFoundException/BadRequestException dari dalam
+      // (mis. "ISIAN TUJUAN KAPAL BELUM DIPILIH") ikut dibungkus jadi Error
+      // biasa, lalu controller mengubahnya jadi 500 "Failed to create ..." —
+      // yang disamarkan SafeExceptionFilter jadi pesan generik. Sama dengan
+      // pola di update().
+      if (error instanceof HttpException) {
+        throw error;
+      }
+
+      console.error('Error creating booking orderan header:', error);
       throw new Error(
         `Error creating booking orderan header: ${error.message}`,
       );
@@ -505,11 +510,18 @@ export class BookingOrderanHeaderService {
         }
       }
 
+      // Tiebreaker WAJIB: tiap halaman diambil lewat query LIMIT/OFFSET
+      // terpisah. Tanpa kunci unik di ORDER BY, dua baris bernilai sama bisa
+      // bertukar urutan antar query sehingga satu baris muncul di dua halaman
+      // -> React melempar "two children with the same key".
+      if (sort?.sortBy !== 'id') {
+        query.orderBy('u.id', 'asc');
+      }
+
       const result = await trx(this.tableName).count('id as total').first();
       const total = result?.total as number;
       const totalPages = Math.ceil(total / limit);
       const data = await query;
-      console.log('data', data);
       const responseType = Number(total) > 500 ? 'json' : 'local';
 
       return {
@@ -680,13 +692,8 @@ export class BookingOrderanHeaderService {
         trx,
       );
 
-      // Posisi kursor pasca-simpan dihitung boilerplate resolveGridPosition
-      // (COUNT + window), BUKAN dengan menarik seluruh daftar terfilter ke
-      // memori lalu findIndex. Versi lama memakai findAll({ limit: 0 }) —
-      // di 100rb baris itu berarti satu full scan tiap kali simpan — dan
-      // mengambil pageNumber dari pagination.currentPage, yaitu halaman yang
-      // SEDANG dibuka grid, bukan halaman tempat baris hasil simpan berada.
-      // Itulah sebabnya kursor melompat ke atas setelah simpan.
+      // Posisi dihitung lewat COUNT, bukan findAll({ limit: 0 }) + findIndex;
+      // pageNumber-nya halaman tempat baris ini mendarat, bukan currentPage.
       const posisi = await serviceFindAll.resolveGridPosition(
         trx,
         String(updateBookingOrderan.id),

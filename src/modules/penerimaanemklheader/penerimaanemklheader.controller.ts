@@ -29,11 +29,23 @@ import {
   FindAllParams,
   FindAllSchema,
 } from 'src/common/interfaces/all.interface';
+import { ReportJobService } from 'src/common/report/report-job.service';
+import { ExportJobService } from 'src/common/report/export-job.service';
+import {
+  ReportPenerimaanemklheaderDto,
+  ReportPenerimaanemklheaderSchema,
+} from './dto/report-penerimaanemklheader.dto';
+import {
+  ExportPenerimaanemklheaderDto,
+  ExportPenerimaanemklheaderSchema,
+} from './dto/export-penerimaanemklheader.dto';
 
 @Controller('penerimaanemklheader')
 export class PenerimaanemklheaderController {
   constructor(
     private readonly penerimaanemklheaderService: PenerimaanemklheaderService,
+    private readonly reportJobService: ReportJobService,
+    private readonly exportJobService: ExportJobService,
   ) {}
 
   @UseGuards(AuthGuard)
@@ -70,17 +82,32 @@ export class PenerimaanemklheaderController {
   //@PENERIMAAN-EMKL-HEADER
   @UsePipes(new ZodValidationPipe(FindAllSchema))
   async findAll(@Query() query: FindAllDto) {
-    const { search, page, limit, sortBy, sortDirection, isLookUp, ...filters } =
-      query;
+    // customOffset WAJIB dikeluarkan dari ...filters. Kalau ikut terbawa, ia
+    // diperlakukan sebagai filter kolom dan query gagal: kolom
+    // u.customOffset tidak ada.
+    const {
+      search,
+      page,
+      limit,
+      sortBy,
+      sortDirection,
+      isLookUp,
+      customOffset,
+      ...filters
+    } = query as FindAllDto & { customOffset?: string | number };
 
     const sortParams = {
       sortBy: sortBy || 'nobukti',
       sortDirection: sortDirection || 'asc',
     };
 
+    const offsetAngka = Number(customOffset);
     const pagination = {
       page: page || 1,
       limit: limit === 0 || !limit ? undefined : limit,
+      ...(Number.isFinite(offsetAngka) && offsetAngka >= 0
+        ? { customOffset: offsetAngka }
+        : {}),
     };
 
     const params: FindAllParams = {
@@ -191,6 +218,72 @@ export class PenerimaanemklheaderController {
       throw error; // Re-throw the error to be handled by the global exception filter
     }
   }
+  @UseGuards(AuthGuard)
+  @Post('report')
+  async report(
+    @Body(new ZodValidationPipe(ReportPenerimaanemklheaderSchema))
+    body: ReportPenerimaanemklheaderDto,
+    @Req() req,
+  ) {
+    const { mrtName, id, judullaporan } = body;
+
+    const username = req.user?.user?.username ?? 'unknown';
+
+    return this.reportJobService.start({
+      mrtName,
+      loadData: async () => {
+        const trx = await dbMssql.transaction();
+        try {
+          const hasil = await this.penerimaanemklheaderService.loadReportData(
+            String(id),
+            { username, judullaporan },
+            trx,
+          );
+          await trx.commit();
+          return hasil;
+        } catch (error) {
+          await trx.rollback();
+          throw error;
+        }
+      },
+    });
+  }
+
+  @UseGuards(AuthGuard)
+  @Post('export')
+  async exportBackground(
+    @Body(new ZodValidationPipe(ExportPenerimaanemklheaderSchema))
+    body: ExportPenerimaanemklheaderDto,
+  ) {
+    const { search, filters, sortBy, sortDirection } = body;
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp =
+      `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+      `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+    const queryParams = {
+      search,
+      filters: (filters ?? {}) as Record<string, string | number>,
+      sort: {
+        sortBy: sortBy || 'nobukti',
+        sortDirection: (sortDirection || 'asc') as 'asc' | 'desc',
+      },
+    };
+
+    return this.exportJobService.start({
+      filename: `laporan_penerimaanemklheader_${stamp}.xlsx`,
+      countRows: () =>
+        this.penerimaanemklheaderService.countExportRows(queryParams, dbMssql),
+      streamRows: () =>
+        this.penerimaanemklheaderService
+          .buildExportQuery(queryParams, dbMssql)
+          .stream(),
+      sheet: this.penerimaanemklheaderService.exportSheet,
+    });
+  }
+
   @Get('/export/:id')
   async exportToExcel(@Param('id') id: string, @Res() res: Response) {
     try {

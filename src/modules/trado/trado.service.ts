@@ -26,6 +26,10 @@ export class TradoService {
   // Nama tabel — dipakai untuk query SQL, redis key & logtrail namatabel.
   // Frontend membaca redis `trado-page-<n>`, jadi JANGAN diubah.
   private readonly tableName = 'trado';
+  // SEMUA pembacaan lewat view ini — text & memo status aktif sudah ikut di
+  // dalamnya, jadi service tidak merakit join-nya sendiri lagi. Tulis (insert /
+  // update / delete) tetap ke tableName. Pola yang sama dengan vgandengan.
+  private readonly viewName = 'vtrado';
   constructor(
     // Inject wrapper RedisService (BUKAN raw 'REDIS_CLIENT'). Wrapper membungkus
     // set/get/del dengan try/catch → cache bersifat best-effort: saat Redis mati,
@@ -51,17 +55,10 @@ export class TradoService {
     );
   }
 
-  // Data turunan (text/memo status aktif) diambil via JOIN ke `parameter` (`par`)
-  // pada statusaktif. Builder ini dipakai bersama oleh findAll, count, dan
-  // perhitungan posisi agar filter/sort konsisten.
+  // Satu pintu baca: findAll, count, dan perhitungan posisi memakai builder
+  // yang sama supaya filter & sort-nya tidak pernah berbeda.
   private baseQuery(trx: any) {
-    return trx
-      .from(trx.raw(`${this.tableName} as jo`))
-      .leftJoin(
-        trx.raw('parameter as par'),
-        'jo.statusaktif',
-        'par.id',
-      );
+    return trx(`${this.viewName} as u`);
   }
 
   private applyFilters(
@@ -81,15 +78,15 @@ export class TradoService {
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
-            query.orWhereRaw("TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
+            query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
               `%${sanitizedValue}%`,
             ]);
           } else if (field === 'statusaktif') {
-            // Cari berdasarkan teks status aktif (par.text), bukan id UUID.
-            query.orWhere('par.text', 'ilike', `%${sanitizedValue}%`);
+            // Cari berdasarkan teks status aktif, bukan id UUID.
+            query.orWhere('u.statusaktif_text', 'ilike', `%${sanitizedValue}%`);
           } else {
-            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
           }
         });
       });
@@ -102,15 +99,15 @@ export class TradoService {
 
       const sanitizedValue = String(rawValue);
       if (dateFields.includes(key)) {
-        qb.andWhereRaw("TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
+        qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
           `%${sanitizedValue}%`,
         ]);
       } else if (key === 'statusaktif') {
         // Filter status aktif memakai id parameter (exact match).
-        qb.andWhere('jo.statusaktif', sanitizedValue);
+        qb.andWhere('u.statusaktif', sanitizedValue);
       } else {
-        qb.andWhere(`jo.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
       }
     });
   }
@@ -132,15 +129,66 @@ export class TradoService {
   private resolvePositionOrder(
     sortBy: string,
     sortDirection: string,
-  ): { col: string; valueKey: string; dir: 'asc' | 'desc' } {
+  ): { col: string; dir: 'asc' | 'desc' } {
     const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
     switch (sortBy) {
       case 'statusaktif':
-        // findAll: hardcode 'asc' pada par.text
-        return { col: 'par.text', valueKey: 'statusaktif_text', dir: 'asc' };
+        return { col: 'statusaktif_text', dir: 'asc' }; // findAll: hardcode 'asc'
       default:
-        return { col: `jo.${sortBy}`, valueKey: sortBy, dir };
+        return { col: sortBy, dir };
     }
+  }
+
+  /**
+   * Predikat "baris ini dan semua yang ada DI ATASNYA" untuk menghitung posisi.
+   *
+   * Harus mencerminkan urutan findAll PERSIS, termasuk tiebreaker `id`:
+   * nama trado banyak yang kembar (26 baris 'PT TRANSPORINDO AGUNG SEJAHTERA'),
+   * dan membandingkan kolom urut saja menaruh baris di UJUNG blok kembarnya —
+   * fokus setelah simpan lalu meleset sejauh jumlah kembarannya.
+   *
+   * NULL ikut aturan PostgreSQL: ASC menaruhnya paling bawah, DESC paling atas.
+   */
+  private posisiPredikat(
+    qb: any,
+    col: string,
+    dir: 'asc' | 'desc',
+    nilaiNull: boolean,
+    nilai: () => any,
+    id: string,
+  ): void {
+    const sebelum = dir === 'desc' ? '>' : '<';
+
+    if (nilaiNull) {
+      // Baris NULL: di ASC semua baris berisi ada di atasnya, di DESC tidak.
+      if (dir === 'asc') qb.whereNotNull(col);
+      qb.orWhere((q: any) => q.whereNull(col).andWhere('u.id', '<=', id));
+      return;
+    }
+
+    qb.where(col, sebelum, nilai()).orWhere((q: any) =>
+      q.where(col, '=', nilai()).andWhere('u.id', '<=', id),
+    );
+    // DESC: baris NULL ada di ATAS baris berisi, jadi ikut dihitung.
+    if (dir === 'desc') qb.orWhereNull(col);
+  }
+
+  /**
+   * Nilai kolom urut untuk satu baris, sebagai SUBQUERY — bukan nilai yang
+   * dibawa bolak-balik lewat JS.
+   *
+   * `created_at`/`updated_at` bertipe timestamptz: driver memulangkannya
+   * sebagai Date (mikrodetik terpotong) dan knex mengirimnya kembali sebagai
+   * teks tanpa offset, yang ditafsirkan pakai TimeZone server. Jadi
+   * `kolom = nilai` tidak pernah cocok, blok kembarnya tidak ikut terhitung,
+   * dan tiap edit mendarat di halaman yang sama terus walau barisnya beda —
+   * 500 baris trado berbagi created_at yang sama, jadi blok itu besar sekali.
+   */
+  private nilaiPosisi(trx: any, col: string, id: string) {
+    return this.baseQuery(trx)
+      .select({ v: trx.raw(`u.${col}`) })
+      .where('u.id', id)
+      .limit(1);
   }
 
   async create(createTradoDto: any, trx: any) {
@@ -160,26 +208,12 @@ export class TradoService {
       await trx(this.tableName).insert(insertData);
       // id varchar UUID (bukan auto-increment) → orderBy('id','desc').first()
       // TIDAK mengembalikan baris baru. Ambil langsung by uuid yang baru
-      // di-generate & insert.
-      const newItem = await this.baseQuery(trx)
-        .select(
-          'jo.id as id',
-          'jo.nama',
-          'jo.keterangan',
-          'jo.statusaktif',
-          'jo.modifiedby',
-          trx.raw("TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-          'par.memo as memo',
-          'par.text as text',
-          'par.text as statusaktif_text',
-        )
-        .where('jo.id', uuid)
-        .first();
+      // di-generate & insert, dari view supaya kolom turunannya ikut.
+      const newItem = await trx(this.viewName).where('id', uuid).first();
 
       const existingData = await this.baseQuery(trx)
-        .select('jo.*', 'par.text as statusaktif_text')
-        .where('jo.id', uuid)
+        .select('u.*')
+        .where('u.id', uuid)
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
 
@@ -189,36 +223,32 @@ export class TradoService {
 
       // totalItems selalu dihitung dengan filter — fix bug utama
       const totalRecords = await this.baseQuery(trx)
-        .count('jo.id as total')
+        .count('u.id as total')
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
       totalItems = Number(totalRecords?.total ?? 0);
 
       if (existingData) {
         // Hitung posisi memakai kolom & arah yang SAMA dengan urutan tampil grid
-        // (findAll). Untuk kolom status, bandingkan nilai TEKS dari baris hasil
-        // join, bukan id UUID — supaya fokus baris setelah simpan tepat.
-        const { col, valueKey, dir } = this.resolvePositionOrder(
+        // (findAll). Untuk kolom status, bandingkan nilai TEKS dari view,
+        // bukan id UUID — supaya fokus baris setelah simpan tepat.
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
           sortBy,
           sortDirection,
         );
         const resultposition = await this.baseQuery(trx)
           .count('* as posisi')
-          .where((qb) => {
-            // PostgreSQL ORDER BY menaruh NULL di PALING BAWAH untuk ASC dan di
-            // PALING ATAS untuk DESC — kebalikan MSSQL. Grid (findAll) memakai
-            // orderBy default PG, jadi hitungan posisi harus ikut aturan itu:
-            //   - ASC : baris NULL ada SETELAH baris baru → JANGAN dihitung.
-            //   - DESC: baris NULL ada SEBELUM baris baru → HARUS dihitung.
-            // (Sebelumnya terbalik mengikuti asumsi MSSQL NULL-first → posisi
-            // overcount sebanyak jumlah baris NULL, mis. trado 15 nama NULL →
-            // fokus setelah simpan meleset ke blok NULL di bawah.)
-            if (dir === 'desc') {
-              qb.where(col, '>=', existingData[valueKey]).orWhereNull(col);
-            } else {
-              qb.where(col, '<=', existingData[valueKey]);
-            }
-          })
+          .where((qb) =>
+            this.posisiPredikat(
+              qb,
+              posCol,
+              posDir,
+              existingData[posCol] === null ||
+                existingData[posCol] === undefined,
+              () => this.nilaiPosisi(trx, posCol, existingData.id),
+              existingData.id,
+            ),
+          )
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 
@@ -245,7 +275,9 @@ export class TradoService {
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
           sort: {
             sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
+            sortDirection: String(sortDirection).toLowerCase() as
+              | 'asc'
+              | 'desc',
           },
           isLookUp: false,
           useCustomOffset: true,
@@ -277,10 +309,20 @@ export class TradoService {
         trx,
       );
 
-      await this.redisService.set(
-        `${this.tableName}-page-${pageNumber}`,
-        JSON.stringify(allFetchedData),
-      );
+      // Cache halaman ini cuma titipan: tidak ada pembaca `<tabel>-page-<n>` di
+      // backend, grid memakai `pagedData` dari respons ini. `REDIS_CLIENT` itu
+      // instance ioredis mentah (lihat redis.module.ts) — BUKAN RedisService
+      // yang menelan error — jadi tanpa try/catch, Redis yang menolak tulis
+      // (mis. MISCONF saat bgsave gagal) menggagalkan SIMPAN yang sudah berhasil
+      // dan me-rollback transaksinya.
+      try {
+        await this.redisService.set(
+          `${this.tableName}-page-${pageNumber}`,
+          JSON.stringify(allFetchedData),
+        );
+      } catch (error) {
+        console.error('Gagal menulis cache halaman grid (diabaikan):', error);
+      }
 
       return {
         newItem,
@@ -298,8 +340,85 @@ export class TradoService {
     }
   }
 
+  /**
+   * Query baris laporan/export: kolomnya sama dengan findAll supaya
+   * LaporanTrado.mrt menerima bentuk data yang sama.
+   */
+  buildExportQuery(
+    {
+      search,
+      filters,
+      sort,
+    }: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    db: any,
+  ) {
+    const safeFilters = filters || {};
+    const sortBy = sort?.sortBy || 'nama';
+    const sortDirection =
+      sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
+
+    const query = this.baseQuery(db)
+      .select([
+        'u.id as id',
+        'u.nama',
+        'u.keterangan',
+        'u.statusaktif',
+        'u.modifiedby',
+        db.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+        db.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+        'u.statusaktif_memo as memo',
+        'u.statusaktif_text as text',
+        'u.statusaktif_text',
+      ])
+      .modify((qb: any) => this.applyFilters(qb, safeFilters, search));
+
+    if (sortBy === 'statusaktif') {
+      query.orderBy('u.statusaktif_text', 'asc');
+    } else {
+      query.orderBy(`u.${sortBy}`, sortDirection);
+    }
+    if (sortBy !== 'id') {
+      query.orderBy('u.id', 'asc');
+    }
+
+    return query;
+  }
+
+  /**
+   * Data LaporanTrado.mrt: baris yang lolos filter & sort grid, ditambah
+   * kolom cetak yang dibaca bagian header template.
+   */
+  async loadReportData(
+    params: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    { username, judullaporan }: { username: string; judullaporan?: string },
+    db: any,
+  ) {
+    const rows = await this.buildExportQuery(params, db);
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const tglcetak =
+      `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
+      `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    return rows.map((row: any) => ({
+      ...row,
+      judullaporan: judullaporan ?? 'Laporan Trado',
+      usercetak: username,
+      tglcetak,
+      judul: 'PT.TRANSPORINDO AGUNG SEJAHTERA',
+    }));
+  }
+
   async findAll(
-    { search, filters, pagination, sort, useCustomOffset }: FindAllParams,
+    {
+      search,
+      filters,
+      pagination,
+      sort,
+      isLookUp,
+      useCustomOffset,
+    }: FindAllParams,
     trx: Knex.Transaction,
   ) {
     try {
@@ -313,31 +432,56 @@ export class TradoService {
       // Count dengan filter yang sama (fix: dulu count seluruh tabel tanpa
       // filter → totalPages salah saat filtering).
       const countResult = await this.baseQuery(trx)
-        .count('jo.id as total')
+        .count('u.id as total')
         .modify((qb) => this.applyFilters(qb, safeFilters, search))
         .first();
       const total = Number(countResult?.total ?? 0);
 
-      // Data + kolom turunan (text/memo status aktif)
+      // Lookup dengan data banyak tidak dikirimi barisnya: frontend otomatis
+      // pindah ke pencarian server-side (lihat vgandengan/gandengan.service).
+      if (isLookUp && total > 500) {
+        return {
+          data: [],
+          type: 'json',
+          total,
+          pagination: {
+            currentPage: 1,
+            totalPages: 0,
+            totalItems: total,
+            itemsPerPage: 0,
+          },
+        };
+      }
+
+      // Data + kolom turunan (text/memo status aktif) — sudah ada di view
       const query = this.baseQuery(trx).select([
-        'jo.id as id',
-        'jo.nama',
-        'jo.keterangan',
-        'jo.statusaktif',
-        'jo.modifiedby',
-        trx.raw("TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-        trx.raw("TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-        'par.memo as memo',
-        'par.text as text',
-        'par.text as statusaktif_text',
+        'u.id as id',
+        'u.nama',
+        'u.keterangan',
+        'u.statusaktif',
+        'u.modifiedby',
+        trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+        trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+        'u.statusaktif_memo as memo',
+        'u.statusaktif_text as text',
+        'u.statusaktif_text',
+        'u.statusaktif_memo',
+        'u.info',
       ]);
 
       query.modify((qb) => this.applyFilters(qb, safeFilters, search));
 
       if (sortBy === 'statusaktif') {
-        query.orderBy('par.text', 'asc');
+        query.orderBy('u.statusaktif_text', 'asc');
       } else {
-        query.orderBy(`jo.${sortBy}`, sortDirection);
+        query.orderBy(`u.${sortBy}`, sortDirection);
+      }
+      // Tiebreaker: nama trado banyak yang kembar (26 baris 'PT TRANSPORINDO
+      // AGUNG SEJAHTERA'). Tanpa urutan total, offset/limit bisa memulangkan
+      // baris yang SAMA di dua halaman — grid lazy load lalu merakit dua baris
+      // berkunci sama dan satu baris lain hilang diam-diam.
+      if (sortBy !== 'id') {
+        query.orderBy('u.id', 'asc');
       }
 
       const offset =
@@ -374,28 +518,26 @@ export class TradoService {
     try {
       const idList = ids.map((item) => item.id);
 
-      const query = dbMssql(`${this.tableName} as jo`)
+      const query = dbMssql(`${this.viewName} as u`)
         .select([
-          'jo.id as id',
-          'jo.nama',
-          'jo.keterangan',
-          'jo.statusaktif',
-          'jo.modifiedby',
+          'u.id as id',
+          'u.nama',
+          'u.keterangan',
+          'u.statusaktif',
+          'u.modifiedby',
           dbMssql.raw(
-            "TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
           ),
           dbMssql.raw(
-            "TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
           ),
-          'par.memo',
-          'par.text',
+          'u.statusaktif_memo as memo',
+          'u.statusaktif_text as text',
         ])
-        .leftJoin('parameter as par', 'jo.statusaktif', 'par.id')
-        .whereIn('jo.id', idList)
-        .orderBy('jo.nama', 'ASC');
+        .whereIn('u.id', idList)
+        .orderBy('u.nama', 'ASC');
 
       const data = await query;
-
 
       return data;
     } catch (error) {
@@ -406,7 +548,7 @@ export class TradoService {
 
   async getById(id: string, trx: any) {
     try {
-      const result = await trx(this.tableName).where('id', id).first();
+      const result = await trx(this.viewName).where('id', id).first();
 
       if (!result) {
         throw new Error('Data not found');
@@ -451,9 +593,14 @@ export class TradoService {
         await trx(this.tableName).where('id', id).update(insertData);
       }
 
+      // Baris yang SUDAH diperbarui, dibaca ulang dari view — sama seperti
+      // create mengambil newItem by uuid. Tanpa filter supaya tetap ketemu
+      // walau hasil edit tidak lagi cocok dengan filter yang aktif.
+      const updatedItem = await trx(this.viewName).where('id', id).first();
+
       const existingData = await this.baseQuery(trx)
-        .select('jo.*', 'par.text as statusaktif_text')
-        .where('jo.id', id)
+        .select('u.*')
+        .where('u.id', id)
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
 
@@ -462,33 +609,29 @@ export class TradoService {
       let totalItems: number;
 
       const totalRecords = await this.baseQuery(trx)
-        .count('jo.id as total')
+        .count('u.id as total')
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
       totalItems = Number(totalRecords?.total ?? 0);
 
       if (existingData) {
-        const { col, valueKey, dir } = this.resolvePositionOrder(
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
           sortBy,
           sortDirection,
         );
         const resultposition = await this.baseQuery(trx)
           .count('* as posisi')
-          .where((qb) => {
-            // PostgreSQL ORDER BY menaruh NULL di PALING BAWAH untuk ASC dan di
-            // PALING ATAS untuk DESC — kebalikan MSSQL. Grid (findAll) memakai
-            // orderBy default PG, jadi hitungan posisi harus ikut aturan itu:
-            //   - ASC : baris NULL ada SETELAH baris baru → JANGAN dihitung.
-            //   - DESC: baris NULL ada SEBELUM baris baru → HARUS dihitung.
-            // (Sebelumnya terbalik mengikuti asumsi MSSQL NULL-first → posisi
-            // overcount sebanyak jumlah baris NULL, mis. trado 15 nama NULL →
-            // fokus setelah simpan meleset ke blok NULL di bawah.)
-            if (dir === 'desc') {
-              qb.where(col, '>=', existingData[valueKey]).orWhereNull(col);
-            } else {
-              qb.where(col, '<=', existingData[valueKey]);
-            }
-          })
+          .where((qb) =>
+            this.posisiPredikat(
+              qb,
+              posCol,
+              posDir,
+              existingData[posCol] === null ||
+                existingData[posCol] === undefined,
+              () => this.nilaiPosisi(trx, posCol, existingData.id),
+              existingData.id,
+            ),
+          )
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 
@@ -515,7 +658,9 @@ export class TradoService {
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
           sort: {
             sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
+            sortDirection: String(sortDirection).toLowerCase() as
+              | 'asc'
+              | 'desc',
           },
           isLookUp: false,
           useCustomOffset: true,
@@ -545,15 +690,22 @@ export class TradoService {
         trx,
       );
 
-      await this.redisService.set(
-        `${this.tableName}-page-${pageNumber}`,
-        JSON.stringify(allFetchedData),
-      );
+      // Cache halaman ini cuma titipan: tidak ada pembaca `<tabel>-page-<n>` di
+      // backend, grid memakai `pagedData` dari respons ini. `REDIS_CLIENT` itu
+      // instance ioredis mentah (lihat redis.module.ts) — BUKAN RedisService
+      // yang menelan error — jadi tanpa try/catch, Redis yang menolak tulis
+      // (mis. MISCONF saat bgsave gagal) menggagalkan SIMPAN yang sudah berhasil
+      // dan me-rollback transaksinya.
+      try {
+        await this.redisService.set(
+          `${this.tableName}-page-${pageNumber}`,
+          JSON.stringify(allFetchedData),
+        );
+      } catch (error) {
+        console.error('Gagal menulis cache halaman grid (diabaikan):', error);
+      }
       return {
-        updatedItem: {
-          id,
-          ...data,
-        },
+        updatedItem,
         itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
         pageNumber,
         fetchedPages,

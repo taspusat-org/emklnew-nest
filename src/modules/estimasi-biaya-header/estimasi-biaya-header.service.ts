@@ -407,7 +407,7 @@ export class EstimasiBiayaHeaderService {
       .modify((qb: any) => this.applyDateRange(qb, filters))
       .modify((qb: any) => this.applyFilters(qb, filters, search))
       .first();
-    if (!existingData || existingData.posval === null) return 1;
+  if (!existingData || existingData.posval === null) return 1;
 
     const resultposition = await trx(`${this.viewName} as u`)
       .count('* as posisi')

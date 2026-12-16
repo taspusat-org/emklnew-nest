@@ -1,6 +1,22 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { dbMssql } from 'src/common/utils/db';
 import { formatDateToSQL } from 'src/utils/utils.service';
+
+// Lookup di sini dibaca APA ADANYA dari id yang dikirim form. Kalau id-nya
+// tidak ada barisnya, `.first()` memulangkan undefined dan `datatujuan.kode`
+// melempar TypeError "Cannot read properties of undefined (reading 'kode')" —
+// pesan teknis yang disamarkan SafeExceptionFilter jadi "TERJADI KESALAHAN
+// PADA SISTEM", sehingga user tidak tahu isian mana yang salah. Insert-nya
+// sendiri tidak pernah tercapai, jadi aturan FK yang biasanya memberi pesan
+// bagus juga tidak kebagian.
+function wajibAda(baris: any, label: string, id: any): void {
+  if (baris) return;
+  // id-nya cuma ke log: pesan ke user tidak boleh memuat id mentah.
+  console.error(`Running number: ${label} id "${id}" tidak ada barisnya`);
+  throw new BadRequestException(
+    `ISIAN ${label} BELUM DIPILIH ATAU TIDAK TERDAFTAR. SILAKAN PILIH DARI DAFTAR YANG TERSEDIA.`,
+  );
+}
 
 @Injectable()
 export class RunningNumberService {
@@ -268,6 +284,7 @@ export class RunningNumberService {
         .select('kodecabang', 'nama')
         .where('id', cabang)
         .first();
+      wajibAda(datacabang, 'CABANG', cabang);
       cabangData = datacabang.kodecabang;
       namaCabang = datacabang.nama;
     }
@@ -278,6 +295,7 @@ export class RunningNumberService {
         .select('kode')
         .where('id', tujuan)
         .first();
+      wajibAda(datatujuan, 'TUJUAN KAPAL', tujuan);
       tujuanData = datatujuan.kode;
     }
 
@@ -287,6 +305,7 @@ export class RunningNumberService {
         .select('kode')
         .where('id', marketing)
         .first();
+      wajibAda(datamarketing, 'MARKETING', marketing);
       marketingData = datamarketing.kode;
     }
 
@@ -296,6 +315,7 @@ export class RunningNumberService {
         .select('nama')
         .where('id', pelayaran)
         .first();
+      wajibAda(dataPelayaran, 'PELAYARAN', pelayaran);
       namaPelayaran = dataPelayaran.nama;
     }
 

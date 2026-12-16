@@ -1,7 +1,6 @@
 import {
   HttpException,
   HttpStatus,
-  Inject,
   Injectable,
   InternalServerErrorException,
   NotFoundException,
@@ -15,11 +14,8 @@ import {
   formatDateToSQL,
   tandatanya,
   UtilsService,
-  calculateItemIndex,
-  getFetchedPages,
 } from 'src/utils/utils.service';
 import { GlobalService } from '../global/global.service';
-import { RedisService } from 'src/common/redis/redis.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -71,7 +67,6 @@ export class BookingOrderanMuatanService {
   ];
 
   constructor(
-    @Inject('REDIS_CLIENT') private readonly redisService: RedisService,
     private readonly utilsService: UtilsService,
     private readonly locksService: LocksService,
     private readonly globalService: GlobalService,
@@ -259,8 +254,39 @@ export class BookingOrderanMuatanService {
   ];
 
   /**
-   * Dua TEMP TABLE per request (link orderan + pivot status pendukung) lalu
-   * query dasar yang sudah menjoin keduanya ke view.
+   * Link ke orderan muatan. Ditempel sebagai EKSPRESI di select, bukan lewat
+   * temp table yang dijoin.
+   *
+   * Dulu link ini dibuat di temp table `SELECT ... FROM bookingorderanheader
+   * GROUP BY u.id, u.orderan_nobukti` lalu dijoin `u.orderan_nobukti =
+   * tempUrl.orderan_nobukti`. Kunci join-nya TIDAK unik — satu orderan boleh
+   * dipecah jadi beberapa booking (lihat `party` di
+   * BookingOrderanHeaderService.create), jadi tiap baris muatan berpasangan
+   * dengan SEMUA header yang menunjuk orderan yang sama. Hasilnya 516 baris
+   * membengkak jadi 23.746: grid menampilkan baris yang sama di beberapa
+   * halaman (duplicate key di react-data-grid), `total` dan `totalPages` salah,
+   * dan posisi kursor pasca-simpan dihitung dari himpunan yang bukan isi grid.
+   *
+   * Nilainya cuma turunan dari satu kolom, jadi STRING_AGG-nya memang tidak
+   * pernah mengagregasi apa pun yang berbeda — dihitung langsung di tempat
+   * lebih murah (view tidak discan dua kali) dan tidak bisa menggandakan baris.
+   */
+  private ekspresiLinkOrderan(trx: any) {
+    const url = 'orderanmuatan';
+
+    return trx.raw(`
+      CASE WHEN u.orderan_nobukti IS NULL THEN NULL ELSE
+        '<a target="_blank" className="link-color" href="/dashboard/${url}'
+          || ${tandatanya} || 'orderan_nobukti=' || u.orderan_nobukti || '">'
+          || '<HighlightWrapper value="' || u.orderan_nobukti || '" />'
+          || '</a>'
+      END AS link
+    `);
+  }
+
+  /**
+   * TEMP TABLE pivot status pendukung + query dasar yang sudah menjoinnya ke
+   * view.
    *
    * Dipakai findAll MAUPUN resolvePosition: keduanya harus membaca himpunan
    * baris yang sama, kalau tidak posisi kursor dihitung dari daftar yang beda
@@ -270,26 +296,6 @@ export class BookingOrderanMuatanService {
    * pemanggil — pemanggil WAJIB sudah menjalankan setSessionContext.
    */
   private async buildQueryDasar(trx: any) {
-    const tempUrl = `temp_url_${Math.random().toString(36).substring(2, 8)}`;
-    const url = 'orderanmuatan';
-
-    await trx.raw(`
-      CREATE TEMP TABLE "${tempUrl}"
-      ON COMMIT DROP
-      AS
-      SELECT
-        u.id::text AS id,
-        u.orderan_nobukti,
-        STRING_AGG(
-          '<a target="_blank" className="link-color" href="/dashboard/${url}'
-            || ${tandatanya} || 'orderan_nobukti=' || u.orderan_nobukti || '">'
-            || '<HighlightWrapper value="' || u.orderan_nobukti || '" />'
-            || '</a>', ','
-        ) AS link
-      FROM bookingorderanheader u
-      GROUP BY u.id, u.orderan_nobukti
-    `);
-
     const dataTempStatusPendukung =
       await this.utilsService.tempPivotStatusPendukung(
         trx,
@@ -309,11 +315,6 @@ export class BookingOrderanMuatanService {
     return {
       query: trx
         .from(trx.raw(`${this.viewName} as u`))
-        .leftJoin(
-          trx.raw(`"${tempUrl}" as "tempUrl"`),
-          'u.orderan_nobukti',
-          'tempUrl.orderan_nobukti',
-        )
         .leftJoin(`${dataTempStatusPendukung} as pivot`, 'u.id', 'pivot.id'),
     };
   }
@@ -429,7 +430,10 @@ export class BookingOrderanMuatanService {
       .modify((qb: any) => this.applyFilters(qb, filters, search));
 
     const { orderCol } = this.resolvePositionOrder(sortBy, sortDirection);
-    query.orderBy(db.raw(orderCol), sortDirection);
+    query.orderBy(orderCol, sortDirection);
+    // Tiebreaker sama dengan findAll: stream export tanpa urutan total bisa
+    // memulangkan baris yang sama dua kali di antara batch.
+    if (sortBy !== 'id') query.orderBy('u.id', 'asc');
 
     return query;
   }
@@ -549,10 +553,19 @@ export class BookingOrderanMuatanService {
   };
 
   /**
-   * Kolom yang dipakai sebagai acuan URUTAN saat menghitung posisi baris.
-   * Kolom lookup diurutkan lewat kolom `_nama`-nya, bukan id uuid-nya —
-   * mengurutkan uuid menghasilkan urutan yang tidak sama dengan yang dilihat
-   * user di grid, sehingga posisinya meleset.
+   * Kolom yang dipakai sebagai acuan URUTAN baris. Kolom lookup diurutkan
+   * lewat kolom `_nama`-nya, bukan id uuid-nya — mengurutkan uuid menghasilkan
+   * urutan yang tidak sama dengan yang dilihat user di grid, sehingga posisinya
+   * meleset.
+   *
+   * SATU peta untuk findAll, buildExportQuery, DAN resolvePosition. Dulu
+   * findAll punya rantai if/else sendiri, dan dua di antaranya meleset:
+   *   - `tglbukti` jadi `u.tglbukti`, padahal di view kolomnya
+   *     `header_tglbukti` (yang di-select cuma aliasnya) -> klik judul TGL
+   *     BUKTI membalas 500 "column u.tglbukti does not exist";
+   *   - 10 kolom status diurutkan `JSON_VALUE([pivot].x_memo, '$.MEMO')`,
+   *     sintaks SQL Server, yang di Postgres jadi 500 'syntax error at or near
+   *     "["'.
    */
   private resolvePositionOrder(
     sortBy: string,
@@ -560,6 +573,7 @@ export class BookingOrderanMuatanService {
   ): { orderCol: string; dir: 'asc' | 'desc' } {
     const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
     const peta: Record<string, string> = {
+      tglbukti: 'u.header_tglbukti',
       jenisorder_text: 'u.jenisorder_nama',
       container_text: 'u.container_nama',
       shipper_text: 'u.shipper_nama',
@@ -619,15 +633,34 @@ export class BookingOrderanMuatanService {
 
     // Baris tidak lolos filter aktif (mis. habis diedit jadi tidak cocok) ->
     // jatuhkan fokus ke baris pertama daripada menghitung posisi yang salah.
-    if (!existingData || existingData.posval === null) return 1;
+    if (!existingData) return 1;
+
+    // Nilai pembanding dibaca ulang OLEH POSTGRES lewat subquery, tidak dibawa
+    // bolak-balik lewat JS. `created_at`/`updated_at` bertipe timestamptz:
+    // driver memulangkannya sebagai Date (mikrodetik terpotong) dan knex
+    // mengirimnya kembali sebagai teks tanpa offset, yang ditafsirkan pakai
+    // TimeZone server. Di dev itu geser 15 jam, jadi `kolom = nilai` tidak
+    // pernah cocok dan posisi mentok di jumlah baris di luar blok kembarnya —
+    // urut TGL/created_at selalu melempar kursor ke tempat yang sama.
+    const nilaiBaris = () =>
+      dasar
+        .clone()
+        .select({ v: trx.raw(orderCol) })
+        .where('u.id', id)
+        .limit(1);
 
     const resultposition = await dasar
       .clone()
       .count('* as posisi')
-      .where(
-        trx.raw(orderCol),
-        dir === 'desc' ? '>=' : '<=',
-        existingData.posval,
+      .where((qb: any) =>
+        this.posisiPredikat(
+          qb,
+          orderCol,
+          dir,
+          existingData.posval === null,
+          nilaiBaris,
+          id,
+        ),
       )
       .modify((qb: any) => this.applyFilters(qb, filters, search))
       .first();
@@ -637,94 +670,75 @@ export class BookingOrderanMuatanService {
   }
 
   /**
-   * Halaman + index baris hasil simpan, untuk memposisikan ulang kursor grid.
+   * "Baris ini dan semua yang mendahuluinya", dalam urutan yang SAMA dengan
+   * findAll — termasuk tiebreaker `u.id`:
    *
-   * `itemIndex` adalah index DI DALAM window yang dimuat, bukan index global:
-   * grid menghitung barisnya relatif terhadap halaman pertama window, jadi
-   * mengirim index global membuat baris ter-highlight melompat sejauh satu
-   * halaman ekstra untuk setiap halaman setelah yang pertama.
+   *   kolom < nilai  OR  (kolom = nilai AND u.id <= id)
+   *
+   * Tanpa cabang id-nya, hitungannya cuma `count(kolom <= nilai)` dan itu
+   * menaruh baris di UJUNG blok kembarnya. Di modul ini nilai kembar itu normal
+   * (banyak baris berbagi container, shipper, marketing, tanggal yang sama),
+   * jadi edit satu baris memindahkan kursor ke baris lain yang nilainya sama.
+   *
+   * NULL mengikuti default Postgres: paling belakang saat ASC, paling depan
+   * saat DESC — jadi baris ber-NULL tidak boleh dihitung 1 (bug lama: `posval
+   * === null -> return 1`).
    */
-  private async buildPagedResult(
-    trx: any,
-    posisi: number,
-    totalItems: number,
-    limit: number,
-    sortBy: string,
-    sortDirection: string,
-    filters: Record<string, any> | undefined,
-    search: string | undefined,
-  ) {
-    const pageNumber = Math.ceil(posisi / limit);
-    const totalPages = Math.ceil(totalItems / limit);
-    const fetchedPages = getFetchedPages(pageNumber, totalPages);
+  private posisiPredikat(
+    qb: any,
+    col: string,
+    dir: 'asc' | 'desc',
+    nilaiNull: boolean,
+    nilai: () => any,
+    id: string,
+  ): void {
+    const sebelum = dir === 'desc' ? '>' : '<';
 
-    const startPage = fetchedPages[0];
-    const endPage = fetchedPages[fetchedPages.length - 1];
-    const customOffset = (startPage - 1) * limit;
-    const totalDataNeeded = (endPage - startPage + 1) * limit;
+    if (nilaiNull) {
+      if (dir === 'asc') qb.whereNotNull(col);
+      qb.orWhere((q: any) => q.whereNull(col).andWhere('u.id', '<=', id));
+      return;
+    }
 
-    const result = await this.findAll(
-      {
-        search: search || '',
-        filters: filters || {},
-        pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-        sort: { sortBy, sortDirection: sortDirection as 'asc' | 'desc' },
-        isLookUp: false,
-      } as any,
-      trx,
+    qb.where(col, sebelum, nilai()).orWhere((q: any) =>
+      q.where(col, '=', nilai()).andWhere('u.id', '<=', id),
     );
-
-    const allFetchedData = result?.data ?? [];
-    const pagedData: Record<number, any[]> = {};
-    let dataIndex = 0;
-    fetchedPages.forEach((pageNum) => {
-      pagedData[pageNum] = allFetchedData.slice(dataIndex, dataIndex + limit);
-      dataIndex += limit;
-    });
-
-    const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
-
-    await this.redisService.set(
-      `${this.tableName}-page-${pageNumber}`,
-      JSON.stringify(allFetchedData),
-    );
-
-    return {
-      itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
-      pageNumber,
-      fetchedPages,
-      pagedData,
-    };
+    if (dir === 'desc') qb.orWhereNull(col);
   }
 
   /**
-   * Posisi grid untuk satu id, lengkap dengan window datanya.
+   * Halaman + index baris hasil simpan, untuk memposisikan ulang kursor grid.
+   * Bentuknya sama dengan bl-header: `{ pageNumber, dataIndex }` saja.
+   *
+   * `dataIndex` adalah index ABSOLUT 0-based di SELURUH daftar terfilter, bukan
+   * index di dalam window. Grid yang menghitung sendiri posisi di window-nya
+   * (`dataIndex - (logicalStartPage - 1) * limit`), lalu memuat ulang window
+   * itu lewat resetBufferingCache.
+   *
+   * Versi lama memulangkan `itemIndex` + `fetchedPages` + `pagedData` dan
+   * menitipkan isi window ke Redis (`<tabel>-page-<n>`) untuk diambil lagi oleh
+   * grid lewat `/redis/get/...`. Artinya satu simpan = hitung posisi + tarik
+   * ulang sampai 5 halaman data + satu tulis Redis + satu baca Redis dari
+   * browser, dan window yang dipakai grid ditentukan backend. Window itu urusan
+   * grid; backend cukup memberi tahu barisnya ada di urutan ke berapa.
    *
    * Kegagalan di sini TIDAK boleh menggagalkan simpan/approval yang sudah
    * berhasil — ini cuma soal posisi kursor, jadi jatuhkan ke baris pertama.
    */
-  async resolveGridPosition(trx: any, id: string, data: any) {
+  async resolveGridPosition(
+    trx: any,
+    id: string,
+    data: any,
+  ): Promise<{ pageNumber: number; dataIndex: number }> {
+    const limit = Number(data?.limit) > 0 ? Number(data.limit) : 50;
     try {
       const sortBy = data?.sortBy || 'nobukti';
       const sortDirection =
         String(data?.sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
-      const limit = Number(data?.limit) > 0 ? Number(data.limit) : 50;
       const search = data?.search ?? '';
       const filters = data?.filters ?? {};
 
       await this.setSessionContext(trx, filters);
-
-      const hitung: any = await this.findAll(
-        {
-          search,
-          filters,
-          pagination: { page: 1, limit: 1 },
-          sort: { sortBy, sortDirection },
-          isLookUp: false,
-        } as any,
-        trx,
-      );
-      const totalItems = Number(hitung?.total ?? 0);
 
       const posisi = await this.resolvePosition(
         trx,
@@ -735,19 +749,13 @@ export class BookingOrderanMuatanService {
         sortDirection,
       );
 
-      return await this.buildPagedResult(
-        trx,
-        posisi,
-        totalItems,
-        limit,
-        sortBy,
-        sortDirection,
-        filters,
-        search,
-      );
+      return {
+        pageNumber: Math.ceil(posisi / limit),
+        dataIndex: posisi - 1,
+      };
     } catch (error) {
       console.error('Gagal menghitung posisi grid:', error);
-      return { itemIndex: 0, pageNumber: 1, fetchedPages: [1], pagedData: {} };
+      return { pageNumber: 1, dataIndex: 0 };
     }
   }
 
@@ -757,8 +765,8 @@ export class BookingOrderanMuatanService {
    * posisi kursor pasca-simpan bisa dihitung dari himpunan baris yang berbeda
    * dengan yang ditampilkan grid.
    *
-   * Mengharapkan query yang sudah menjoin alias `u` (view), `tempUrl`, dan
-   * `pivot` — lihat buildQueryDasar.
+   * Mengharapkan query yang sudah menjoin alias `u` (view) dan `pivot` —
+   * lihat buildQueryDasar.
    */
   private applyFilters(
     query: any,
@@ -841,7 +849,18 @@ export class BookingOrderanMuatanService {
               `%${sanitizedValue}%`,
             ]);
           } else if (key === 'tglbukti') {
-            query.andWhereRaw("TO_CHAR(header.??, 'DD-MM-YYYY') LIKE ?", [
+            // Alias `header` tidak pernah ada di query ini (cuma `u` dan
+            // `pivot`), jadi mengetik apa pun di kolom TGL BUKTI membalas 500
+            // 'missing FROM-clause entry for table "header"'. Tanggalnya ada di
+            // view sebagai header_tglbukti; `tglbukti` itu cuma alias select.
+            query.andWhereRaw(
+              "TO_CHAR(u.header_tglbukti, 'DD-MM-YYYY') LIKE ?",
+              [`%${sanitizedValue}%`],
+            );
+          } else if (key === 'nominalstuffing') {
+            // numeric; `LIKE` langsung ditolak Postgres (operator does not
+            // exist: numeric ~~ unknown). Pola sama dengan blok search di atas.
+            query.andWhereRaw('u.??::text like ?', [
               key,
               `%${sanitizedValue}%`,
             ]);
@@ -956,7 +975,7 @@ export class BookingOrderanMuatanService {
         'u.jenisorder_nama',
         'u.statusformat',
         'u.orderan_nobukti',
-        'tempUrl.link',
+        this.ekspresiLinkOrderan(trx),
 
         'u.container_nama',
         'u.shipper_nama',
@@ -1040,75 +1059,13 @@ export class BookingOrderanMuatanService {
       }
 
       if (sort?.sortBy && sort?.sortDirection) {
-        if (sort?.sortBy === 'jenisorder_text') {
-          query.orderBy('u.jenisorder_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'container_text') {
-          query.orderBy('u.container_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'shipper_text') {
-          query.orderBy('u.shipper_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'tujuankapal_text') {
-          query.orderBy('u.tujuankapal_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'marketing_text') {
-          query.orderBy('u.marketing_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'schedule_text') {
-          query.orderBy('u.schedule_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'pelayarancontainer_text') {
-          query.orderBy('u.pelayarancontainer_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'jenismuatan_text') {
-          query.orderBy('u.jenismuatan_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'sandarkapal_text') {
-          query.orderBy('u.sandarkapal_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'lokasistuffing_text') {
-          query.orderBy('u.lokasistuffing_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'emkllain_text') {
-          query.orderBy('u.emkllain_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'daftarbl_text') {
-          query.orderBy('u.daftarbl_nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'statustradoluar') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].tradoluar_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else if (sort?.sortBy === 'statuspisahbl') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].pisahbl_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else if (sort?.sortBy === 'statusjobptd') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].jobptd_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else if (sort?.sortBy === 'statustransit') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].transit_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else if (sort?.sortBy === 'statusstuffingdepo') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].stuffingdepo_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else if (sort?.sortBy === 'statusopendoor') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].opendoor_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else if (sort?.sortBy === 'statusbatalmuat') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].batalmuat_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else if (sort?.sortBy === 'statussoc') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].soc_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else if (sort?.sortBy === 'statuspengurusandoor') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].pengurusandoor_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else if (sort?.sortBy === 'statusapproval') {
-          query.orderByRaw(
-            `JSON_VALUE([pivot].approval_memo, '$.MEMO') ${sort.sortDirection}`,
-          );
-        } else {
-          // Dikualifikasi `u.` — query ini menggabungkan view dengan dua temp
-          // table, jadi kolom tanpa prefiks bisa ambigu.
-          query.orderBy(`u.${sort.sortBy}`, sort.sortDirection);
-        }
+        const { orderCol } = this.resolvePositionOrder(
+          sort.sortBy,
+          sort.sortDirection,
+        );
+        // Dikualifikasi `u.`/`pivot.` oleh peta — query ini menggabungkan view
+        // dengan temp table pivot, jadi kolom tanpa prefiks bisa ambigu.
+        query.orderBy(orderCol, sort.sortDirection);
         // Tiebreaker unik: tanpa urutan total, offset/limit bisa memulangkan
         // baris yang sama di dua halaman berbeda saat grid menggeser window.
         if (sort.sortBy !== 'id') {
@@ -1137,264 +1094,6 @@ export class BookingOrderanMuatanService {
     } catch (error) {
       console.error('Error to findAll Booking Orderan Muatan', error);
       throw new Error(error);
-    }
-  }
-
-  async tempStatusPendukung(trx: any, tablename: string) {
-    try {
-      const tempStatusPendukung = `##temp_${Math.random().toString(36).substring(2, 15)}`;
-      const tempData = `##temp_data${Math.random().toString(36).substring(2, 15)}`;
-      const tempHasil = `##temp_hasil${Math.random().toString(36).substring(2, 15)}`;
-
-      // Create tempStatusPendukung table
-      await trx.schema.createTable(tempStatusPendukung, (t) => {
-        t.bigInteger('id').nullable();
-        t.bigInteger('statusdatapendukung').nullable();
-        t.bigInteger('transaksi_id').nullable();
-        t.string('statuspendukung').nullable();
-        t.text('keterangan').nullable();
-        t.string('modifiedby').nullable();
-        t.string('updated_at').nullable();
-        t.string('created_at').nullable();
-      });
-
-      // Create tempHasil table
-      await trx.schema.createTable(tempData, (t) => {
-        t.string('nobukti').nullable();
-        t.text('keterangan').nullable();
-        t.string('judul').nullable();
-      });
-      await trx.schema.createTable(tempHasil, (t) => {
-        t.string('nobukti').nullable();
-        t.text('tradoluar').nullable();
-        t.text('tradoluar_nama').nullable();
-        t.text('tradoluar_memo').nullable();
-        t.text('pisahbl').nullable();
-        t.text('pisahbl_nama').nullable();
-        t.text('pisahbl_memo').nullable();
-        t.text('jobptd').nullable();
-        t.text('jobptd_nama').nullable();
-        t.text('jobptd_memo').nullable();
-        t.text('transit').nullable();
-        t.text('transit_nama').nullable();
-        t.text('transit_memo').nullable();
-        t.text('stuffingdepo').nullable();
-        t.text('stuffingdepo_nama').nullable();
-        t.text('stuffingdepo_memo').nullable();
-        t.text('opendoor').nullable();
-        t.text('opendoor_nama').nullable();
-        t.text('opendoor_memo').nullable();
-        t.text('batalmuat').nullable();
-        t.text('batalmuat_nama').nullable();
-        t.text('batalmuat_memo').nullable();
-        t.text('soc').nullable();
-        t.text('soc_nama').nullable();
-        t.text('soc_memo').nullable();
-        t.text('pengurusandoor').nullable();
-        t.text('pengurusandoor_nama').nullable();
-        t.text('pengurusandoor_memo').nullable();
-        t.text('approval').nullable();
-        t.text('approval_nama').nullable();
-        t.text('approval_memo').nullable();
-      });
-
-      // Insert into tempStatusPendukung
-      await trx(tempStatusPendukung).insert(
-        trx
-          .select(
-            'a.id',
-            'a.statusdatapendukung',
-            'a.transaksi_id',
-            'a.statuspendukung',
-            'a.keterangan',
-            'a.modifiedby',
-            'a.updated_at',
-            'a.created_at',
-          )
-          .from('statuspendukung as a')
-          .innerJoin('parameter as b', 'a.statusdatapendukung', 'b.id')
-          .where('b.subgrp', tablename),
-      );
-
-      await trx(tempData).insert(
-        trx
-          .select(
-            'a.nobukti',
-            trx.raw(
-              `CONCAT(
-                '{"statusdatapendukung":"',
-                CASE 
-                  WHEN (CAST(c.memo AS text) IS JSON) 
-                    THEN JSON_VALUE(CAST(c.memo AS text), '$.MEMO') 
-                  ELSE '' 
-                END,
-                '","transaksi_id":',
-                TRIM((COALESCE(b.transaksi_id, 0))::text),
-                ',"statuspendukung":"',
-                CASE 
-                  WHEN (CAST(d.memo AS text) IS JSON) 
-                    THEN JSON_VALUE(CAST(d.memo AS text), '$.MEMO') 
-                  ELSE '' 
-                END,
-                '","keterangan":"',
-                TRIM(COALESCE(b.keterangan, '')),
-                '","updated_at":"',
-                TO_CHAR(CAST(b.updated_at AS timestamp), 'YYYY-MM-DD HH24:MI:SS'),
-                '","statuspendukung_id":"',
-                TRIM((COALESCE(d.id, 0))::text),
-                '","statuspendukung_memo":',
-               TRIM(CAST(d.memo AS text)),
-                '}'
-              ) AS keterangan`,
-            ),
-            trx.raw(
-              `CASE 
-                WHEN (CAST(c.memo AS text) IS JSON) 
-                  THEN JSON_VALUE(CAST(c.memo AS text), '$.MEMO') 
-                ELSE '' 
-              END AS judul`,
-            ),
-          )
-          .from(`${tablename} as a`)
-          .innerJoin(`${tempStatusPendukung} as b`, 'a.id', 'b.transaksi_id')
-          .innerJoin('parameter as c', 'b.statusdatapendukung', 'c.id')
-          .innerJoin('parameter as d', 'b.statuspendukung', 'd.id'),
-      );
-      // console.log('tempData', await trx(tempData).select('*'));
-
-      // Generate dynamic columns for PIVOT
-      const columnsResult = await trx
-        .select('judul')
-        .from(tempData)
-        .groupBy('judul');
-      // console.log('columnsResult', columnsResult);
-
-      let columns = '';
-      columnsResult.forEach((row, index) => {
-        if (index === 0) {
-          columns = `[${row.judul}]`;
-        } else {
-          columns += `, [${row.judul}]`;
-        }
-      });
-      // console.log('columns',columns);
-
-      if (!columns) {
-        throw new Error('No columns generated for PIVOT');
-      }
-      const pivotSubqueryRaw = `
-        (
-          SELECT nobukti, ${columns}
-          FROM (
-            SELECT nobukti, judul, keterangan
-            FROM ${tempData}
-          ) AS SourceTable
-          PIVOT (
-            MAX(keterangan)
-            FOR judul IN (${columns})
-          ) AS PivotTable
-        ) AS A
-      `;
-
-      await trx(tempHasil).insert(
-        trx
-          .select([
-            'A.nobukti',
-            trx.raw(
-              "JSON_VALUE(A.[trado luar], '$.statuspendukung_id') as tradoluar",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[trado luar], '$.statuspendukung') as tradoluar_nama",
-            ),
-            trx.raw(
-              "JSON_QUERY(A.[trado luar], '$.statuspendukung_memo') as tradoluar_memo",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[pisah bl], '$.statuspendukung_id') as pisahbl",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[pisah bl], '$.statuspendukung') as pisahbl_nama",
-            ),
-            trx.raw(
-              "JSON_QUERY(A.[pisah bl], '$.statuspendukung_memo') as pisahbl_memo",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[job ptd], '$.statuspendukung_id') as jobptd",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[job ptd], '$.statuspendukung') as jobptd_nama",
-            ),
-            trx.raw(
-              "JSON_QUERY(A.[job ptd], '$.statuspendukung_memo') as jobptd_memo",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[transit], '$.statuspendukung_id') as transit",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[transit], '$.statuspendukung') as transit_nama",
-            ),
-            trx.raw(
-              "JSON_QUERY(A.[transit], '$.statuspendukung_memo') as transit_memo",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[stuffing depo], '$.statuspendukung_id') as stuffingdepo",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[stuffing depo], '$.statuspendukung') as stuffingdepo_nama",
-            ),
-            trx.raw(
-              "JSON_QUERY(A.[stuffing depo], '$.statuspendukung_memo') as stuffingdepo_memo",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[open door], '$.statuspendukung_id') as opendoor",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[open door], '$.statuspendukung') as opendoor_nama",
-            ),
-            trx.raw(
-              "JSON_QUERY(A.[open door], '$.statuspendukung_memo') as opendoor_memo",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[batal muat], '$.statuspendukung_id') as batalmuat",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[batal muat], '$.statuspendukung') as batalmuat_nama",
-            ),
-            trx.raw(
-              "JSON_QUERY(A.[batal muat], '$.statuspendukung_memo') as batalmuat_memo",
-            ),
-            trx.raw("JSON_VALUE(A.[soc], '$.statuspendukung_id') as soc"),
-            trx.raw("JSON_VALUE(A.[soc], '$.statuspendukung') as soc_nama"),
-            trx.raw(
-              "JSON_QUERY(A.[soc], '$.statuspendukung_memo') as soc_memo",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[pengurusan door ekspedisi lain], '$.statuspendukung_id') as pengurusandoor",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[pengurusan door ekspedisi lain], '$.statuspendukung') as pengurusandoor_nama",
-            ),
-            trx.raw(
-              "JSON_QUERY(A.[pengurusan door ekspedisi lain], '$.statuspendukung_memo') as pengurusandoor_memo",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[approval transaksi], '$.statuspendukung_id') as approval",
-            ),
-            trx.raw(
-              "JSON_VALUE(A.[approval transaksi], '$.statuspendukung') as approval_nama",
-            ),
-            trx.raw(
-              "JSON_QUERY(A.[approval transaksi], '$.statuspendukung_memo') as approval_memo",
-            ),
-          ])
-          .from(trx.raw(pivotSubqueryRaw)),
-      );
-      // console.log('hasil', await trx(tempHasil).select('*'));
-
-      return tempHasil;
-    } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
     }
   }
 
