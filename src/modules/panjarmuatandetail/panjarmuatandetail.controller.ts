@@ -1,75 +1,58 @@
-import {
-  Controller,
-  Get,
-  Param,
-  Query,
-  InternalServerErrorException,
-} from '@nestjs/common';
-import { PanjarmuatandetailService } from './panjarmuatandetail.service';
+import { Controller, Get, Query, UseGuards, UsePipes } from '@nestjs/common';
 import {
   FindAllDto,
   FindAllParams,
+  FindAllSchema,
 } from 'src/common/interfaces/all.interface';
+import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
 import { dbMssql } from 'src/common/utils/db';
+import { AuthGuard } from 'src/modules/auth/auth.guard';
+import {
+  PanjarDetailListResult,
+  PanjarmuatandetailService,
+} from './panjarmuatandetail.service';
 
+/**
+ * Detail panjar hanya dibaca lewat route ini; simpan/hapus selalu lewat header
+ * (PanjarheaderController) dalam satu transaksi. Tag ACO sama dengan header
+ * (`PANJAR-HEADER`), jadi tidak ada kelas ACO baru.
+ */
 @Controller('panjarmuatandetail')
 export class PanjarmuatandetailController {
   constructor(
     private readonly panjarmuatandetailService: PanjarmuatandetailService,
   ) {}
 
-  @Get(':id')
-  async findAll(@Param('id') id: string, @Query() query: FindAllDto) {
-    const { search, page, limit, sortBy, sortDirection, isLookUp, ...filters } =
-      query;
-
-    const sortParams = {
-      sortBy: sortBy || 'nobukti',
-      sortDirection: sortDirection || 'asc',
-    };
-
-    // Query string selalu string. Tanpa Number() di sini, offset dihitung dari
-    // ('2' - 1) * '50' — kebetulan benar lewat koersi JS, tapi limit tetap
-    // string dan Math.ceil(total / '50') ikut bergantung koersi. Eksplisit saja.
-    const numericLimit = Number(limit);
-    const pagination = {
-      page: Number(page) || 1,
-      limit:
-        !numericLimit || Number.isNaN(numericLimit) ? undefined : numericLimit,
-    };
+  /** GET /panjarmuatandetail?panjar_id=<id header>&page=&limit=&sortBy=... */
+  @UseGuards(AuthGuard)
+  @Get()
+  //@PANJAR-HEADER
+  @UsePipes(new ZodValidationPipe(FindAllSchema))
+  findAll(
+    @Query() query: FindAllDto & { panjar_id?: string },
+  ): Promise<PanjarDetailListResult> {
+    const {
+      search,
+      page,
+      limit,
+      sortBy,
+      sortDirection,
+      isLookUp: _isLookUp,
+      panjar_id,
+      ...filters
+    } = query;
 
     const params: FindAllParams = {
       search,
       filters,
-      pagination,
-      isLookUp: isLookUp === 'true',
-      sort: sortParams as { sortBy: string; sortDirection: 'asc' | 'desc' },
+      // Query string selalu string (pipe tidak mentransformasi).
+      pagination: { page: Number(page) || 1, limit: Number(limit) || 0 },
+      sort: {
+        sortBy: sortBy || 'created_at',
+        sortDirection: sortDirection || 'asc',
+      },
     };
-
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.panjarmuatandetailService.findAll(
-        id,
-        trx,
-        params,
-      );
-      await trx.commit();
-
-      // Balikan diteruskan apa adanya, termasuk saat kosong. Dulu hasil kosong
-      // ditukar dengan objek tanpa `pagination`, sehingga grid tidak pernah tahu
-      // totalPages dan windowed lazy-loading tidak bisa berhenti di halaman
-      // terakhir. Service sudah mengisi pagination bahkan untuk hasil kosong.
-      return result;
-    } catch (error) {
-      await trx.rollback();
-      console.error(
-        'Error fetching data panjar muatan detail in controller ',
-        error,
-        error.message,
-      );
-      throw new InternalServerErrorException(
-        'Failed to fetch panjar muatan detail in controller',
-      );
-    }
+    // Tanpa transaksi: pembacaan murni, transaksi menahan koneksi pool.
+    return this.panjarmuatandetailService.findAll(panjar_id, params, dbMssql);
   }
 }
