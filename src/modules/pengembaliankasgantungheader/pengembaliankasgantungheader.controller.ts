@@ -1,40 +1,84 @@
 import {
-  Controller,
-  Get,
-  Post,
   Body,
-  Param,
+  Controller,
   Delete,
-  Query,
-  UsePipes,
-  UseGuards,
-  Req,
-  Put,
-  InternalServerErrorException,
+  Get,
   HttpException,
-  HttpStatus,
+  InternalServerErrorException,
+  Param,
+  Post,
+  Put,
+  Query,
+  Req,
+  UseGuards,
+  UsePipes,
 } from '@nestjs/common';
-
-import { PengembaliankasgantungheaderService } from './pengembaliankasgantungheader.service';
+import { Request } from 'express';
+import { z } from 'zod';
 import {
   FindAllDto,
   FindAllParams,
   FindAllSchema,
 } from 'src/common/interfaces/all.interface';
-import { dbMssql } from 'src/common/utils/db';
 import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
-import { AuthGuard } from '../auth/auth.guard';
-import { ReportJobService } from 'src/common/report/report-job.service';
 import { ExportJobService } from 'src/common/report/export-job.service';
+import { ReportJobService } from 'src/common/report/report-job.service';
+import { dbMssql } from 'src/common/utils/db';
+import { AuthGuard } from 'src/modules/auth/auth.guard';
+import {
+  CreatePengembaliankasgantungheaderDto,
+  CreatePengembaliankasgantungheaderSchema,
+} from './dto/create-pengembaliankasgantungheader.dto';
+import {
+  ExportPengembaliankasgantungheaderDto,
+  ExportPengembaliankasgantungheaderSchema,
+} from './dto/export-pengembaliankasgantungheader.dto';
 import {
   ReportPengembaliankasgantungheaderDto,
   ReportPengembaliankasgantungheaderSchema,
 } from './dto/report-pengembaliankasgantungheader.dto';
 import {
-  ExportPengembaliankasgantungheaderDto,
-  ExportPengembaliankasgantungheaderSchema,
-} from './dto/export-pengembaliankasgantungheader.dto';
+  UpdatePengembaliankasgantungheaderDto,
+  UpdatePengembaliankasgantungheaderSchema,
+} from './dto/update-pengembaliankasgantungheader.dto';
+import {
+  CheckValidasiResult,
+  PengembalianKasGantungHeaderListResult,
+  PengembaliankasgantungheaderService,
+} from './pengembaliankasgantungheader.service';
 
+type AuthRequest = Request & { user?: { user?: { username?: string } } };
+type JobResult = { jobId: string };
+
+const DEFAULT_SORT_BY = 'nobukti';
+
+const CheckValidasiSchema = z.object({
+  aksi: z.enum(['EDIT', 'DELETE'], { message: 'aksi harus EDIT atau DELETE' }),
+  value: z.union([z.string(), z.number()]).transform(String),
+});
+type CheckValidasiDto = z.input<typeof CheckValidasiSchema>;
+
+function usernameOf(req: AuthRequest): string {
+  return req.user?.user?.username || 'unknown';
+}
+
+function fileStamp(now: Date = new Date()): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return (
+    `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+    `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  );
+}
+
+/**
+ * Setiap route WAJIB diikuti `//@PENGEMBALIAN-KAS-GANTUNG`: regex ACO memakai
+ * pencocokan lazy, jadi route tanpa tag akan memakai tag route berikutnya. Tag
+ * ini = acos.class; huruf kecilnya = slug halaman frontend
+ * (`/dashboard/pengembalian-kas-gantung`).
+ *
+ * Catch tidak membungkus HttpException: 400/404/409 dari service sampai ke
+ * frontend apa adanya (bukan 500).
+ */
 @Controller('pengembaliankasgantungheader')
 export class PengembaliankasgantungheaderController {
   constructor(
@@ -46,11 +90,14 @@ export class PengembaliankasgantungheaderController {
   @UseGuards(AuthGuard)
   @Post()
   //@PENGEMBALIAN-KAS-GANTUNG
-  async create(@Body() data: any, @Req() req) {
+  async create(
+    @Body(new ZodValidationPipe(CreatePengembaliankasgantungheaderSchema))
+    data: CreatePengembaliankasgantungheaderDto,
+    @Req() req: AuthRequest,
+  ): ReturnType<PengembaliankasgantungheaderService['create']> {
     const trx = await dbMssql.transaction();
     try {
-      data.modifiedby = req.user?.user?.username || 'unknown';
-
+      data.modifiedby = usernameOf(req);
       const result = await this.pengembaliankasgantungheaderService.create(
         data,
         trx,
@@ -59,20 +106,9 @@ export class PengembaliankasgantungheaderController {
       return result;
     } catch (error) {
       await trx.rollback();
-
-      // PENTING: jangan bungkus HttpException dengan Error baru — statusCode
-      // dan pesan validasinya hilang dan user selalu dapat 500 generik.
-      if (error instanceof HttpException) {
-        throw error;
-      }
-
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: error.message || 'Internal server error',
-          error: 'Internal Server Error',
-        },
-        HttpStatus.INTERNAL_SERVER_ERROR,
+      if (error instanceof HttpException) throw error;
+      throw new InternalServerErrorException(
+        'GAGAL MENYIMPAN DATA PENGEMBALIAN KAS GANTUNG.',
       );
     }
   }
@@ -81,143 +117,77 @@ export class PengembaliankasgantungheaderController {
   @Get()
   //@PENGEMBALIAN-KAS-GANTUNG
   @UsePipes(new ZodValidationPipe(FindAllSchema))
-  async findAll(@Query() query: any) {
-    // isreload dibuang di sini: sudah tak dipakai sejak findAll baca view,
-    // tapi frontend masih mengirimnya dan tak boleh ikut jadi filter kolom.
-    const {
-      search,
-      page,
-      limit,
-      sortBy,
-      sortDirection,
-      isLookUp,
-      isreload,
-      ...filters
-    } = query;
-
-    const sortParams = {
-      sortBy: sortBy || 'nobukti',
-      sortDirection: sortDirection || 'asc',
-    };
-
-    const pagination = {
-      page: page || 1,
-      limit: limit === 0 || !limit ? undefined : limit,
-    };
+  findAll(
+    @Query() query: FindAllDto,
+  ): Promise<PengembalianKasGantungHeaderListResult> {
+    const { search, page, limit, sortBy, sortDirection, isLookUp, ...filters } =
+      query;
 
     const params: FindAllParams = {
       search,
+      // filters membawa tglDari/tglSampai/bank_id (FilterGrid) + filter kolom
+      // grid. Key lain (mis. isreload dari frontend lama) diabaikan service.
       filters,
-      pagination,
-      sort: sortParams as { sortBy: string; sortDirection: 'asc' | 'desc' },
+      // Query string selalu string (pipe tidak mentransformasi).
+      pagination: { page: Number(page) || 1, limit: Number(limit) || 0 },
+      sort: {
+        sortBy: sortBy || DEFAULT_SORT_BY,
+        sortDirection: sortDirection || 'asc',
+      },
       isLookUp: isLookUp === 'true',
     };
-
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.pengembaliankasgantungheaderService.findAll(
-        params,
-        trx,
-      );
-      await trx.commit();
-
-      return result;
-    } catch (error) {
-      await trx.rollback();
-      console.error('Error in findAll:', error);
-      throw error; // Re-throw the error to be handled by the global exception filter
-    }
+    // Tanpa transaksi: transaksi menahan satu koneksi pool selama request.
+    return this.pengembaliankasgantungheaderService.findAll(params, dbMssql);
   }
 
   @UseGuards(AuthGuard)
-  @Put(':id')
+  @Post('check-validation')
   //@PENGEMBALIAN-KAS-GANTUNG
-  async update(@Param('id') id: string, @Body() data: any, @Req() req) {
+  async checkValidasi(
+    @Body(new ZodValidationPipe(CheckValidasiSchema)) body: CheckValidasiDto,
+    @Req() req: AuthRequest,
+  ): Promise<CheckValidasiResult> {
     const trx = await dbMssql.transaction();
     try {
-      data.modifiedby = req.user?.user?.username || 'unknown';
-
-      const result = await this.pengembaliankasgantungheaderService.update(
-        id,
-        data,
-        trx,
-      );
-
+      const result =
+        await this.pengembaliankasgantungheaderService.checkValidasi(
+          body.aksi,
+          String(body.value),
+          usernameOf(req),
+          trx,
+        );
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
-
-      if (error instanceof HttpException) {
-        throw error;
-      }
-
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: error.message || 'Internal server error',
-          error: 'Internal Server Error',
-        },
-        HttpStatus.INTERNAL_SERVER_ERROR,
-      );
-    }
-  }
-
-  @UseGuards(AuthGuard)
-  @Delete(':id')
-  //@PENGEMBALIAN-KAS-GANTUNG
-  async delete(@Param('id') id: string, @Req() req) {
-    const trx = await dbMssql.transaction();
-    const modifiedby = req.user?.user?.username || 'unknown';
-    try {
-      const result = await this.pengembaliankasgantungheaderService.delete(
-        id,
-        trx,
-        modifiedby,
-      );
-
-      await trx.commit();
-      return result;
-    } catch (error) {
-      await trx.rollback();
-      console.error('Error deleting pengembaliankasgantungheader:', error);
-      throw new Error(
-        `Error deleting pengembaliankasgantungheader: ${error.message}`,
+      if (error instanceof HttpException) throw error;
+      throw new InternalServerErrorException(
+        'GAGAL MEMERIKSA DATA PENGEMBALIAN KAS GANTUNG.',
       );
     }
   }
 
   /**
-   * POST /pengembaliankasgantungheader/report
-   *
-   * Cetak bukti pengembalian kas gantung di background. Request langsung balas
-   * { jobId }; progres render dikirim lewat socket namespace `/report` (event
-   * `report:progress`, room = jobId), dan PDF-nya diambil di
-   * GET /report/download/:jobId.
-   *
-   * Beda dengan laporan daftar yang mencetak seluruh baris hasil filter grid:
-   * LaporanPengembalianKasGantung.mrt adalah bukti PER TRANSAKSI, jadi yang
-   * dikirim frontend hanya id baris yang dicentang. Datanya dua tabel — `data`
-   * (header) dan `detail` (rincian) — sesuai datasource template.
+   * Cetak bukti (LaporanPengembalianKasGantung.mrt, satu transaksi) di
+   * background; PDF di GET /report/download/:jobId.
    */
   @UseGuards(AuthGuard)
   @Post('report')
-  async report(
+  //@PENGEMBALIAN-KAS-GANTUNG
+  report(
     @Body(new ZodValidationPipe(ReportPengembaliankasgantungheaderSchema))
     body: ReportPengembaliankasgantungheaderDto,
-    @Req() req,
-  ) {
+    @Req() req: AuthRequest,
+  ): JobResult {
     const { mrtName, id, judullaporan } = body;
-    const username = req.user?.user?.username ?? 'unknown';
+    const username = usernameOf(req);
 
     return this.reportJobService.start({
       mrtName,
+      // Tanpa transaksi: pembacaan murni, dan job render bisa lama.
       loadData: () =>
-        // Sengaja TANPA transaksi: pembacaan murni untuk laporan, dan job-nya
-        // berumur panjang (render bisa menit-an). Membuka transaksi di sini
-        // hanya menahan koneksi database lebih lama tanpa manfaat konsistensi.
         this.pengembaliankasgantungheaderService.loadReportData(
-          id,
+          String(id).trim(),
           { username, judullaporan },
           dbMssql,
         ),
@@ -225,49 +195,35 @@ export class PengembaliankasgantungheaderController {
   }
 
   /**
-   * POST /pengembaliankasgantungheader/export
-   *
-   * Export Excel SATU bukti pengembalian kas gantung beserta rinciannya di
-   * background — cakupannya sama dengan cetak bukti, bukan daftar seluruh
-   * baris grid. Request langsung balas { jobId }; progresnya dikirim lewat
-   * socket namespace `/report` (kanal yang sama dengan cetak laporan), dan
-   * file-nya diambil di GET /report/download/:jobId.
-   *
-   * Sengaja TANPA transaksi: pembacaan murni untuk export, dan job-nya berumur
-   * panjang. Membuka transaksi di sini hanya menahan koneksi database.
+   * Export Excel SATU bukti beserta rinciannya (cakupan sama dengan cetak
+   * bukti) di background; file di GET /report/download/:jobId. Header dibaca
+   * sebelum job dimulai supaya id yang tidak ada langsung 404.
    */
   @UseGuards(AuthGuard)
   @Post('export')
+  //@PENGEMBALIAN-KAS-GANTUNG
   async exportBackground(
     @Body(new ZodValidationPipe(ExportPengembaliankasgantungheaderSchema))
     body: ExportPengembaliankasgantungheaderDto,
-  ) {
+  ): Promise<JobResult> {
     const header =
       await this.pengembaliankasgantungheaderService.loadExportBuktiHeader(
-        body.id,
+        String(body.id).trim(),
         dbMssql,
       );
-
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const stamp =
-      `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
-      `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    const nobukti = String(header.nobukti ?? '').replace(
-      /[^A-Za-z0-9_-]+/g,
-      '',
-    );
+    const nobukti = String(header.nobukti ?? '');
+    const safeNobukti = nobukti.replace(/[^A-Za-z0-9_-]+/g, '');
 
     return this.exportJobService.start({
-      filename: `pengembalian_kas_gantung_${nobukti}_${stamp}.xlsx`,
+      filename: `pengembalian_kas_gantung_${safeNobukti}_${fileStamp()}.xlsx`,
       countRows: () =>
         this.pengembaliankasgantungheaderService.countExportBuktiRows(
-          header.nobukti,
+          nobukti,
           dbMssql,
         ),
       streamRows: () =>
         this.pengembaliankasgantungheaderService
-          .buildExportBuktiQuery(header.nobukti, dbMssql)
+          .buildExportBuktiQuery(nobukti, dbMssql)
           .stream(),
       sheet:
         this.pengembaliankasgantungheaderService.buildExportBuktiSheet(header),
@@ -275,48 +231,64 @@ export class PengembaliankasgantungheaderController {
   }
 
   @UseGuards(AuthGuard)
-  @Post('check-validation')
+  @Get(':id')
   //@PENGEMBALIAN-KAS-GANTUNG
-  async checkValidasi(@Body() body: { aksi: string; value: any }, @Req() req) {
-    const { aksi, value } = body;
+  findOne(
+    @Param('id') id: string,
+  ): ReturnType<PengembaliankasgantungheaderService['findOne']> {
+    return this.pengembaliankasgantungheaderService.findOne(id, dbMssql);
+  }
 
+  @UseGuards(AuthGuard)
+  @Put(':id')
+  //@PENGEMBALIAN-KAS-GANTUNG
+  async update(
+    @Param('id') id: string,
+    @Body(new ZodValidationPipe(UpdatePengembaliankasgantungheaderSchema))
+    data: UpdatePengembaliankasgantungheaderDto,
+    @Req() req: AuthRequest,
+  ): ReturnType<PengembaliankasgantungheaderService['update']> {
     const trx = await dbMssql.transaction();
-    const editedby = req.user?.user?.username;
     try {
-      const forceEdit =
-        await this.pengembaliankasgantungheaderService.checkValidasi(
-          aksi,
-          value,
-          editedby,
-          trx,
-        );
+      data.modifiedby = usernameOf(req);
+      const result = await this.pengembaliankasgantungheaderService.update(
+        id,
+        data,
+        trx,
+      );
       await trx.commit();
-      return forceEdit;
+      return result;
     } catch (error) {
       await trx.rollback();
-      console.error('Error checking validation:', error);
-      throw new InternalServerErrorException('Failed to check validation');
+      if (error instanceof HttpException) throw error;
+      throw new InternalServerErrorException(
+        'GAGAL MENGUBAH DATA PENGEMBALIAN KAS GANTUNG.',
+      );
     }
   }
 
   @UseGuards(AuthGuard)
-  @Get(':id')
+  @Delete(':id')
   //@PENGEMBALIAN-KAS-GANTUNG
-  async findOne(@Param('id') id: string) {
+  async delete(
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+  ): ReturnType<PengembaliankasgantungheaderService['delete']> {
     const trx = await dbMssql.transaction();
-
     try {
-      const result = await this.pengembaliankasgantungheaderService.findOne(
+      const result = await this.pengembaliankasgantungheaderService.delete(
         id,
         trx,
+        usernameOf(req),
       );
       await trx.commit();
-
       return result;
     } catch (error) {
       await trx.rollback();
-      console.error('Error in findOne:', error);
-      throw error; // Re-throw the error to be handled by the global exception filter
+      if (error instanceof HttpException) throw error;
+      throw new InternalServerErrorException(
+        'GAGAL MENGHAPUS DATA PENGEMBALIAN KAS GANTUNG.',
+      );
     }
   }
 }
