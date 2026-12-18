@@ -1,91 +1,63 @@
+import { Controller, Get, Query, UseGuards, UsePipes } from '@nestjs/common';
 import {
-  Controller,
-  Get,
-  Patch,
-  Param,
-  Delete,
-  Body,
-  Query,
-  InternalServerErrorException,
-} from '@nestjs/common';
-import { PengembaliankasgantungdetailService } from './pengembaliankasgantungdetail.service';
-import { UpdatePengembaliankasgantungdetailDto } from './dto/update-pengembaliankasgantungdetail.dto';
+  FindAllDto,
+  FindAllParams,
+  FindAllSchema,
+} from 'src/common/interfaces/all.interface';
+import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
 import { dbMssql } from 'src/common/utils/db';
-import { FindAllDto, FindAllParams } from 'src/common/interfaces/all.interface';
+import { AuthGuard } from 'src/modules/auth/auth.guard';
+import {
+  PengembalianKasGantungDetailListResult,
+  PengembaliankasgantungdetailService,
+} from './pengembaliankasgantungdetail.service';
 
+/**
+ * Detail pengembalian kas gantung hanya dibaca lewat route ini; simpan/hapus
+ * selalu lewat header (PengembaliankasgantungheaderController) dalam satu
+ * transaksi bersama bukti penerimaannya. Tag ACO sama dengan header
+ * (`PENGEMBALIAN-KAS-GANTUNG`), jadi tidak ada kelas ACO baru.
+ */
 @Controller('pengembaliankasgantungdetail')
 export class PengembaliankasgantungdetailController {
   constructor(
     private readonly pengembaliankasgantungdetailService: PengembaliankasgantungdetailService,
   ) {}
 
+  /** GET /pengembaliankasgantungdetail?nobukti=<nobukti header>&page=&limit=&sortBy=... */
+  @UseGuards(AuthGuard)
   @Get()
-  async findAll(@Query() query: FindAllDto) {
-    const { search, page, limit, sortBy, sortDirection, isLookUp, ...filters } =
-      query;
-
-    const sortParams = {
-      sortBy: sortBy || 'nobukti',
-      sortDirection: sortDirection || 'asc',
-    };
-
-    // Query string selalu string. Tanpa Number() di sini offset/totalPages
-    // bergantung pada koersi JS.
-    const numericLimit = Number(limit);
-    const pagination = {
-      page: Number(page) || 1,
-      limit:
-        !numericLimit || Number.isNaN(numericLimit) ? undefined : numericLimit,
-    };
+  //@PENGEMBALIAN-KAS-GANTUNG
+  @UsePipes(new ZodValidationPipe(FindAllSchema))
+  findAll(
+    @Query() query: FindAllDto & { nobukti?: string },
+  ): Promise<PengembalianKasGantungDetailListResult> {
+    const {
+      search,
+      page,
+      limit,
+      sortBy,
+      sortDirection,
+      isLookUp: _isLookUp,
+      nobukti,
+      ...filters
+    } = query;
 
     const params: FindAllParams = {
       search,
       filters,
-      pagination,
-      isLookUp: isLookUp === 'true',
-      sort: sortParams as { sortBy: string; sortDirection: 'asc' | 'desc' },
+      // Query string selalu string (pipe tidak mentransformasi).
+      pagination: { page: Number(page) || 1, limit: Number(limit) || 0 },
+      sort: {
+        sortBy: sortBy || 'created_at',
+        sortDirection: sortDirection || 'asc',
+      },
     };
-
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.pengembaliankasgantungdetailService.findAll(
-        params,
-        trx,
-      );
-      await trx.commit();
-
-      // Balikan diteruskan apa adanya, termasuk saat kosong. Dulu hasil kosong
-      // ditukar objek tanpa `pagination`, sehingga grid tidak pernah tahu
-      // totalPages dan windowed lazy-loading tidak bisa berhenti di halaman
-      // terakhir. Service sudah mengisi pagination bahkan untuk hasil kosong.
-      return result;
-    } catch (error) {
-      await trx.rollback();
-      console.error(
-        'Error fetching pengembalian kas gantung detail in controller',
-        error,
-        error.message,
-      );
-      throw new InternalServerErrorException(
-        'Failed to fetch pengembalian kas gantung detail in controller',
-      );
-    }
-  }
-
-  @Patch(':id')
-  update(
-    @Param('id') id: string,
-    @Body()
-    updatePengembaliankasgantungdetailDto: UpdatePengembaliankasgantungdetailDto,
-  ) {
-    return this.pengembaliankasgantungdetailService.update(
-      id,
-      updatePengembaliankasgantungdetailDto,
+    // Tanpa transaksi: pembacaan murni, transaksi menahan koneksi pool.
+    return this.pengembaliankasgantungdetailService.findAll(
+      nobukti,
+      params,
+      dbMssql,
     );
-  }
-
-  @Delete(':id')
-  remove(@Param('id') id: string) {
-    return this.pengembaliankasgantungdetailService.remove(id);
   }
 }

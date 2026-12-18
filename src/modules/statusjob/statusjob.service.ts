@@ -1,1024 +1,1415 @@
 import {
-  Inject,
+  BadRequestException,
+  ConflictException,
+  HttpException,
   HttpStatus,
   Injectable,
-  HttpException,
   InternalServerErrorException,
+  Logger,
+  NotFoundException,
 } from '@nestjs/common';
-import * as fs from 'fs';
-import * as path from 'path';
-import { Column, Workbook } from 'exceljs';
-import { RedisService } from 'src/common/redis/redis.service';
-import { UpdateStatusjobDto } from './dto/update-statusjob.dto';
+import { Knex } from 'knex';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { withUuidV7, UtilsService, formatDateToSQL  } from 'src/utils/utils.service';
-import { LocksService } from '../locks/locks.service';
+import {
+  EXCEL_FORMAT,
+  ExportSheetDefinition,
+} from 'src/common/report/export-job.service';
+import { LocksService } from 'src/modules/locks/locks.service';
+import {
+  calculateItemIndex,
+  formatDateToSQL,
+  getFetchedPages,
+  UtilsService,
+  uuidV7,
+} from 'src/utils/utils.service';
+import { CreateStatusjobDto } from './dto/create-statusjob.dto';
+import { GroupStatusjobDto } from './dto/group-statusjob.dto';
+import { UpdateStatusjobDto } from './dto/update-statusjob.dto';
+
+type Filters = Record<string, string | number | null | undefined>;
+type QueryParams = Pick<FindAllParams, 'search' | 'filters' | 'sort'>;
+
+/** Konteks grid yang ikut terkirim di body create/update ({...values, ...filters}). */
+interface GridContext {
+  search?: string;
+  filters?: Filters;
+  sortBy?: string;
+  sortDirection?: string;
+  limit?: number;
+}
+
+/**
+ * Satu kelompok status job: (tglstatus, jenisorder_id, statusjob). `tglstatus`
+ * berformat YYYY-MM-DD. Tabel `statusjob` tidak punya header; kelompok ini
+ * adalah "dokumen" yang dibuka, diedit, dikunci, dan dihapus sekaligus.
+ */
+export interface StatusJobGroup {
+  tglstatus: string;
+  jenisorder_id: string;
+  statusjob: string;
+}
+
+/** Satu baris grid header (satu kelompok). `id` = kunci kelompok. */
+export interface StatusJobGroupRow {
+  id: string;
+  tglstatus: string;
+  jenisorder_id: string;
+  jenisorder_nama: string | null;
+  statusjob: string;
+  statusjob_nama: string | null;
+}
+
+/** Satu baris grid detail (satu job dalam kelompok). */
+export interface StatusJobDetailRow {
+  id: string;
+  statusjob: string;
+  statusjob_nama: string | null;
+  job: string | null;
+  tglstatus: string | null;
+  jenisorder_id: string | null;
+  jenisorder_nama: string | null;
+  keterangan: string | null;
+  modifiedby: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  job_nama: string | null;
+  tglorder: string | null;
+  nocontainer: string | null;
+  noseal: string | null;
+  shipper_id: string | null;
+  shipper_nama: string | null;
+  nosp: string | null;
+  lokasistuffing: string | null;
+  lokasistuffing_nama: string | null;
+}
+
+interface ListResult<T> {
+  data: T[];
+  type: 'json' | 'local';
+  total: number;
+  pagination: {
+    currentPage: number;
+    totalPages: number;
+    totalItems: number;
+    itemsPerPage: number;
+  };
+}
+
+export type StatusJobGroupListResult = ListResult<StatusJobGroupRow>;
+export type StatusJobDetailListResult = ListResult<StatusJobDetailRow>;
+
+interface GridWindow {
+  itemIndex: number;
+  pageNumber: number;
+  fetchedPages: number[];
+  pagedData: Record<number, StatusJobGroupRow[]>;
+}
+
+export interface CheckValidasiResult {
+  status: 'success' | 'failed';
+  message: string;
+}
+
+/** Info kelompok untuk judul export (tanggal DD-MM-YYYY, nama jenis & status). */
+export interface StatusJobExportGroup {
+  tglstatus: string;
+  jenisorder_nama: string | null;
+  statusjob_nama: string | null;
+}
+
+/** Status yang diinput user di layar Status Job (MASUK GUDANG, TURUN DEPO, ...). */
+const GRP_INPUT = 'DATA STATUS JOB';
+/** Status yang ditulis sistem saat approval orderan (TGL BOOKING). */
+const GRP_SISTEM = 'STATUS JOB';
+const TEXT_TGL_BOOKING = 'TGL BOOKING';
+
+/** Lama kunci edit, sama dengan LocksService.forceEdit (5 menit). */
+const LOCK_MINUTES = 5;
+
+const DEFAULT_SORT_GROUP = 'tglstatus';
+const DEFAULT_SORT_DETAIL = 'job_nama';
+
+/**
+ * FK tabel statusjob -> field form. Di DB pengembangan setiap FK ada dua kali
+ * (versi `FK_…` NOT VALID dan `fk_…`), jadi nama constraint dicocokkan dalam
+ * huruf kecil.
+ */
+const FK_FIELD: Readonly<Record<string, { path: string; message: string }>> = {
+  fk_statusjob_jenisorderan: {
+    path: 'jenisorder_id',
+    message: 'JENIS ORDERAN YANG DIPILIH TIDAK DITEMUKAN',
+  },
+  fk_statusjob_statusjob_parameter: {
+    path: 'statusjob',
+    message: 'JENIS STATUS JOB YANG DIPILIH TIDAK DITEMUKAN',
+  },
+};
+
+/** Nilai id dari query/body; '', 'null', 'undefined' dianggap tidak dipilih. */
+const cleanId = (value: unknown): string | null => {
+  const text = String(value ?? '').trim();
+  return !text || text === 'null' || text === 'undefined' ? null : text;
+};
+
+const pad = (n: number): string => String(n).padStart(2, '0');
 
 @Injectable()
 export class StatusjobService {
+  private readonly logger = new Logger(StatusjobService.name);
   private readonly tableName = 'statusjob';
+  private readonly viewName = 'vstatusjob';
+  private readonly groupViewName = 'vstatusjobgrup';
+
+  /** Kolom filter grid header; key lain diabaikan (bukan 500). */
+  private readonly GROUP_FILTER_COLUMNS: readonly string[] = ['tglstatus'];
+  private readonly GROUP_SORTABLE: ReadonlySet<string> = new Set([
+    'tglstatus',
+    'jenisorder_nama',
+    'statusjob_nama',
+  ]);
+
+  private readonly DETAIL_TEXT_COLUMNS: readonly string[] = [
+    'job_nama',
+    'nocontainer',
+    'noseal',
+    'shipper_nama',
+    'nosp',
+    'lokasistuffing_nama',
+    'keterangan',
+  ];
+  /** Kolom tanggal (date), tampil 'DD-MM-YYYY'. */
+  private readonly DETAIL_DATE_COLUMNS: readonly string[] = ['tglorder'];
+  private readonly DETAIL_FILTER_COLUMNS: readonly string[] = [
+    ...this.DETAIL_TEXT_COLUMNS,
+    ...this.DETAIL_DATE_COLUMNS,
+  ];
+  /** Key filter lama frontend (`*_text`) -> kolom view. */
+  private readonly DETAIL_FILTER_ALIAS: Readonly<Record<string, string>> = {
+    job_text: 'job_nama',
+    shipper_text: 'shipper_nama',
+    lokasistuffing_text: 'lokasistuffing_nama',
+  };
+  private readonly DETAIL_SORTABLE: ReadonlySet<string> = new Set([
+    ...this.DETAIL_FILTER_COLUMNS,
+    'modifiedby',
+    'created_at',
+    'updated_at',
+  ]);
 
   constructor(
-    @Inject('REDIS_CLIENT') private readonly redisService: RedisService,
     private readonly utilsService: UtilsService,
     private readonly locksService: LocksService,
     private readonly logTrailService: LogtrailService,
   ) {}
-  async create(data: any, trx: any) {
+
+  /**
+   * Sumber data detail/report/export: view `vstatusjob` (statusjob + parameter
+   * + jenisorder + orderanmuatan + orderanheader + shipper + hargatrucking),
+   * migration `20261217000001_create_vstatusjob.ts`. Dialiaskan `u`. Tulis
+   * tetap ke tabel.
+   */
+  private source(): string {
+    return `${this.viewName} as u`;
+  }
+
+  /** Sumber grid header: view `vstatusjobgrup` (satu baris per kelompok), alias `u`. */
+  private sourceGrup(): string {
+    return `${this.groupViewName} as u`;
+  }
+
+  // ─── Kunci & kelompok ──────────────────────────────────────────────────────
+
+  /** Kunci kelompok = `vstatusjobgrup.id` = `locks.tableid`. */
+  private groupKey(group: StatusJobGroup): string {
+    return `${group.tglstatus}|${group.jenisorder_id}|${group.statusjob}`;
+  }
+
+  /** Body/query kelompok -> kelompok bertanggal SQL. Tanggal tak valid = 400. */
+  private toGroup(dto: GroupStatusjobDto): StatusJobGroup {
+    const tglstatus = formatDateToSQL(dto.tglstatus);
+    if (!tglstatus) {
+      throw new BadRequestException([
+        { path: ['tglstatus'], message: 'TANGGAL TIDAK VALID (DD-MM-YYYY)' },
+      ]);
+    }
+    return {
+      tglstatus,
+      jenisorder_id: String(dto.jenisorder_id).trim(),
+      statusjob: String(dto.statusjob).trim(),
+    };
+  }
+
+  private groupColumns(db: Knex): (string | Knex.Raw)[] {
+    return [
+      'u.id',
+      db.raw("to_char(u.tglstatus, 'DD-MM-YYYY') as tglstatus"),
+      'u.jenisorder_id',
+      'u.jenisorder_nama',
+      'u.statusjob',
+      'u.statusjob_nama',
+    ];
+  }
+
+  private detailColumns(db: Knex): (string | Knex.Raw)[] {
+    return [
+      'u.id',
+      'u.statusjob',
+      'u.statusjob_nama',
+      'u.job',
+      db.raw("to_char(u.tglstatus, 'DD-MM-YYYY') as tglstatus"),
+      'u.jenisorder_id',
+      'u.jenisorder_nama',
+      'u.keterangan',
+      'u.modifiedby',
+      db.raw("to_char(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+      db.raw("to_char(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+      'u.job_nama',
+      db.raw("to_char(u.tglorder, 'DD-MM-YYYY') as tglorder"),
+      'u.nocontainer',
+      'u.noseal',
+      'u.shipper_id',
+      'u.shipper_nama',
+      'u.nosp',
+      'u.lokasistuffing',
+      'u.lokasistuffing_nama',
+    ];
+  }
+
+  private exportColumns(db: Knex): (string | Knex.Raw)[] {
+    return [
+      'u.job_nama',
+      db.raw("to_char(u.tglorder, 'DD-MM-YYYY') as tglorder"),
+      'u.nocontainer',
+      'u.noseal',
+      'u.shipper_nama',
+      'u.nosp',
+      'u.lokasistuffing_nama',
+      'u.keterangan',
+    ];
+  }
+
+  private findGroupRow(
+    key: string,
+    db: Knex,
+  ): Promise<StatusJobGroupRow | undefined> {
+    return db
+      .from(this.sourceGrup())
+      .select(this.groupColumns(db))
+      .where('u.id', key)
+      .first();
+  }
+
+  // ─── Filter & urutan: grid header ──────────────────────────────────────────
+
+  /**
+   * Filter grid header. Hanya status 'DATA STATUS JOB' (TGL BOOKING milik
+   * sistem tidak tampil/bisa diubah dari sini). Jenis order & jenis status
+   * WAJIB dipilih — tanpa itu satu tanggal bisa muncul berkali-kali tanpa
+   * pembeda — jadi bila salah satunya kosong hasilnya kosong. Periode
+   * (`tglDari`/`tglSampai`, DD-MM-YYYY) masing-masing berdiri sendiri.
+   */
+  private applyGroupFilters(
+    qb: Knex.QueryBuilder,
+    filters: Filters = {},
+    search?: string,
+  ): void {
+    qb.where('u.statusjob_grp', GRP_INPUT);
+
+    const jenis = cleanId(filters?.jenisOrderan);
+    const status = cleanId(filters?.jenisStatusJob);
+    if (!jenis || !status) {
+      qb.whereRaw('1 = 0');
+      return;
+    }
+    qb.andWhere('u.jenisorder_id', jenis).andWhere('u.statusjob', status);
+
+    const dari = formatDateToSQL(String(filters?.tglDari ?? ''));
+    const sampai = formatDateToSQL(String(filters?.tglSampai ?? ''));
+    if (dari) qb.andWhereRaw('u.tglstatus >= ?::date', [dari]);
+    if (sampai) qb.andWhereRaw('u.tglstatus <= ?::date', [sampai]);
+
+    const term = String(search ?? '').trim();
+    if (term) {
+      qb.andWhereRaw("to_char(u.tglstatus, 'DD-MM-YYYY') ilike ?", [
+        `%${term}%`,
+      ]);
+    }
+
+    this.GROUP_FILTER_COLUMNS.forEach((key) => {
+      const raw = filters?.[key];
+      if (raw === null || raw === undefined || raw === '') return;
+      qb.andWhereRaw("to_char(u.??, 'DD-MM-YYYY') ilike ?", [
+        key,
+        `%${String(raw).trim()}%`,
+      ]);
+    });
+  }
+
+  private resolveGroupOrder(
+    sortBy?: string,
+    sortDirection?: string,
+  ): { col: string; dir: 'asc' | 'desc' } {
+    const dir = String(sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const key = sortBy ?? DEFAULT_SORT_GROUP;
+    return {
+      col: this.GROUP_SORTABLE.has(key) ? key : DEFAULT_SORT_GROUP,
+      dir,
+    };
+  }
+
+  /** id sebagai pengurut kedua: OFFSET di PG tidak stabil bila kolom sort tidak unik. */
+  private applyGroupOrder(
+    qb: Knex.QueryBuilder,
+    sortBy?: string,
+    sortDirection?: string,
+  ): void {
+    const { col, dir } = this.resolveGroupOrder(sortBy, sortDirection);
+    qb.orderBy(`u.${col}`, dir).orderBy('u.id', dir);
+  }
+
+  // ─── Filter & urutan: grid detail ──────────────────────────────────────────
+
+  private canonicalDetailKey(key: string): string {
+    return this.DETAIL_FILTER_ALIAS[key] ?? key;
+  }
+
+  /** Satu kondisi pencarian/filter detail untuk `key` (sudah lolos whitelist). */
+  private matchDetailColumn(
+    qb: Knex.QueryBuilder,
+    key: string,
+    value: string,
+    mode: 'and' | 'or',
+  ): void {
+    const where = mode === 'and' ? 'andWhereRaw' : 'orWhereRaw';
+    if (this.DETAIL_DATE_COLUMNS.includes(key)) {
+      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [key, `%${value}%`]);
+    } else {
+      qb[where]('u.?? ilike ?', [key, `%${value}%`]);
+    }
+  }
+
+  /**
+   * Filter detail satu tanggal. Status 'DATA STATUS JOB' saja; jenis order &
+   * jenis status menyaring kelompok bila diisi.
+   */
+  private applyDetailFilters(
+    qb: Knex.QueryBuilder,
+    tglstatus: string,
+    filters: Filters = {},
+    search?: string,
+  ): void {
+    qb.where('u.statusjob_grp', GRP_INPUT).andWhereRaw(
+      'u.tglstatus = ?::date',
+      [tglstatus],
+    );
+
+    const jenis = cleanId(filters?.jenisOrderan);
+    const status = cleanId(filters?.jenisStatusJob);
+    if (jenis) qb.andWhere('u.jenisorder_id', jenis);
+    if (status) qb.andWhere('u.statusjob', status);
+
+    const term = String(search ?? '').trim();
+    if (term) {
+      // Callback grup memakai `group`, bukan `qb`: statement yang ditambahkan
+      // ke qb dari dalam callback tidak ikut ter-compile.
+      qb.andWhere((group) => {
+        this.DETAIL_FILTER_COLUMNS.forEach((key) =>
+          this.matchDetailColumn(group, key, term, 'or'),
+        );
+      });
+    }
+
+    Object.entries(filters ?? {}).forEach(([rawKey, raw]) => {
+      const key = this.canonicalDetailKey(rawKey);
+      if (!this.DETAIL_FILTER_COLUMNS.includes(key)) return;
+      if (raw === null || raw === undefined || raw === '') return;
+      this.matchDetailColumn(qb, key, String(raw).trim(), 'and');
+    });
+  }
+
+  private resolveDetailOrder(
+    sortBy?: string,
+    sortDirection?: string,
+  ): { col: string; dir: 'asc' | 'desc' } {
+    const dir = String(sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const key = this.canonicalDetailKey(sortBy ?? DEFAULT_SORT_DETAIL);
+    return {
+      col: this.DETAIL_SORTABLE.has(key) ? key : DEFAULT_SORT_DETAIL,
+      dir,
+    };
+  }
+
+  private applyDetailOrder(
+    qb: Knex.QueryBuilder,
+    sortBy?: string,
+    sortDirection?: string,
+  ): void {
+    const { col, dir } = this.resolveDetailOrder(sortBy, sortDirection);
+    qb.orderBy(`u.${col}`, dir).orderBy('u.id', dir);
+  }
+
+  // ─── Lock edit ─────────────────────────────────────────────────────────────
+
+  /** Kunci edit milik pengguna LAIN yang belum kedaluwarsa (5 menit). */
+  private activeLockByOther(
+    key: string,
+    username: string,
+    db: Knex,
+  ): Promise<{ editing_by: string } | undefined> {
+    // Kedaluwarsa dihitung di DB (editing_at timestamptz vs now()), bebas dari
+    // zona waktu server aplikasi.
+    return db('locks')
+      .select('editing_by')
+      .where({ table: this.tableName, tableid: key })
+      .whereNot('editing_by', username)
+      .whereRaw(`editing_at > now() - interval '${LOCK_MINUTES} minutes'`)
+      .first();
+  }
+
+  private async assertTidakDikunci(
+    key: string,
+    username: string,
+    db: Knex,
+  ): Promise<void> {
+    const lock = await this.activeLockByOther(key, username, db);
+    if (lock) {
+      throw new ConflictException(
+        `DATA SEDANG DIEDIT OLEH ${String(lock.editing_by).toUpperCase()}. ` +
+          `COBA LAGI DALAM ${LOCK_MINUTES} MENIT.`,
+      );
+    }
+  }
+
+  /**
+   * Validasi sebelum EDIT/DELETE dibuka di frontend.
+   * - EDIT  : ambil kunci edit kelompok (LocksService.forceEdit, 5 menit).
+   * - DELETE: tolak bila kelompok sedang dikunci pengguna lain.
+   */
+  async checkValidasi(
+    aksi: string,
+    dto: GroupStatusjobDto,
+    username: string,
+    trx: Knex.Transaction,
+  ): Promise<CheckValidasiResult> {
     try {
-      const {
-        sortBy,
-        sortDirection,
-        filters,
-        search,
-        page,
-        limit,
-        method,
-        jenisorder_nama,
-        statusjob_nama,
-        details,
-        ...insertData
-      } = data;
+      const group = this.toGroup(dto);
+      const key = this.groupKey(group);
 
-      let result;
-      const grp = data?.grp ? data.grp : 'DATA STATUS JOB';
-      const getDataRequest = await trx('parameter')
-        .select('id', 'grp', 'subgrp', 'text')
-        .where('grp', grp)
-        .where('text', statusjob_nama)
-        .first();
-      console.log('create', data, grp, 'getDataRequest', getDataRequest);
-
-      if (details && details.length > 0) {
-        for (const [index, item] of details.entries()) {
-          const payload = {
-            statusjob: getDataRequest.id,
-            job: item.job,
-            tglstatus: data.tglstatus,
-            keterangan: item.keterangan,
-            jenisorder_id: data.jenisorder_id,
-            modifiedby: data.modifiedby,
-            updated_at: this.utilsService.getTime(),
-            created_at: this.utilsService.getTime(),
-          };
-
-          Object.keys(payload).forEach((key) => {
-            if (typeof payload[key] === 'string') {
-              const value = payload[key];
-              const dateRegex = /^\d{2}-\d{2}-\d{4}$/;
-
-              if (dateRegex.test(value)) {
-                payload[key] = formatDateToSQL(value);
-              } else {
-                payload[key] = payload[key].toUpperCase();
-              }
-            }
-          });
-
-          result = await trx(this.tableName).insert(await withUuidV7(trx, payload)).returning('*');
-
-          await this.logTrailService.create(
-            {
-              namatabel: this.tableName,
-              postingdari: `ADD STATUS JOB`,
-              idtrans: result[0].id,
-              nobuktitrans: result[0].id,
-              aksi: 'ADD',
-              datajson: JSON.stringify(result[0]),
-              modifiedby: result[0]?.modifiedby,
-            },
-            trx,
-          );
-        }
-      } else {
-        const payload = {
-          statusjob: getDataRequest.id,
-          job: data.job,
-          tglstatus: data.tglstatus,
-          keterangan: data.keterangan,
-          jenisorder_id: data.jenisorder_id,
-          modifiedby: data.modifiedby,
-          updated_at: this.utilsService.getTime(),
-          created_at: this.utilsService.getTime(),
+      const exists = await this.findGroupRow(key, trx);
+      if (!exists) {
+        return {
+          status: 'failed',
+          message: 'DATA STATUS JOB TIDAK DITEMUKAN.',
         };
+      }
 
-        result = await trx(this.tableName).insert(await withUuidV7(trx, payload)).returning('*');
+      if (aksi === 'EDIT') {
+        // locks.tableid bertipe text; signature LocksService lama memakai number.
+        const result = await this.locksService.forceEdit(
+          this.tableName,
+          key as unknown as number,
+          username,
+          trx,
+        );
+        return {
+          status: result?.status === 'success' ? 'success' : 'failed',
+          message: String(result?.message ?? ''),
+        };
+      }
 
+      if (aksi === 'DELETE') {
+        const lock = await this.activeLockByOther(key, username, trx);
+        return lock
+          ? {
+              status: 'failed',
+              message: `DATA SEDANG DIEDIT OLEH ${String(lock.editing_by).toUpperCase()}.`,
+            }
+          : { status: 'success', message: 'Data aman untuk dihapus.' };
+      }
+
+      return { status: 'failed', message: 'AKSI TIDAK DIKENAL.' };
+    } catch (error) {
+      throw this.toHttpError(
+        error,
+        'GAGAL MEMERIKSA DATA STATUS JOB.',
+        'simpan',
+      );
+    }
+  }
+
+  // ─── Error ─────────────────────────────────────────────────────────────────
+
+  /**
+   * Error PG -> HTTP. 23503 saat simpan berarti id referensi tidak ada (field
+   * ditentukan dari nama constraint); saat hapus berarti masih dipakai.
+   */
+  private toHttpError(
+    error: unknown,
+    fallback: string,
+    aksi: 'simpan' | 'hapus',
+  ): HttpException {
+    if (error instanceof HttpException) return error;
+    const { code, constraint } = (error ?? {}) as {
+      code?: string;
+      constraint?: string;
+    };
+    if (code === '23503') {
+      if (aksi === 'hapus') {
+        return new ConflictException(
+          'DATA TIDAK DAPAT DIHAPUS KARENA MASIH DIGUNAKAN PADA DATA LAIN.',
+        );
+      }
+      const field = FK_FIELD[String(constraint ?? '').toLowerCase()];
+      return field
+        ? new BadRequestException([
+            { path: [field.path], message: field.message },
+          ])
+        : new BadRequestException(
+            'DATA REFERENSI YANG DIPILIH TIDAK DITEMUKAN.',
+          );
+    }
+    this.logger.error(fallback, (error as Error)?.stack);
+    return new InternalServerErrorException(fallback);
+  }
+
+  // ─── Validasi data ─────────────────────────────────────────────────────────
+
+  /**
+   * Jenis order harus ada, jenis status harus berstatus 'DATA STATUS JOB' dan
+   * milik jenis order itu (subgrp `ORDERAN<NAMA JENIS ORDER>`). Error ditempel
+   * di field-nya.
+   */
+  private async assertReferensiAda(
+    group: StatusJobGroup,
+    trx: Knex.Transaction,
+  ): Promise<{ statusNama: string }> {
+    const jenis = await trx('jenisorder')
+      .where('id', group.jenisorder_id)
+      .first('id', 'nama');
+    const status = await trx('parameter')
+      .where('id', group.statusjob)
+      .first('id', 'grp', 'subgrp', 'text');
+
+    const issues: { path: string[]; message: string }[] = [];
+    if (!jenis) {
+      issues.push({
+        path: ['jenisorder_id'],
+        message: FK_FIELD.fk_statusjob_jenisorderan.message,
+      });
+    }
+    if (!status || String(status.grp).toUpperCase() !== GRP_INPUT) {
+      issues.push({
+        path: ['statusjob'],
+        message: FK_FIELD.fk_statusjob_statusjob_parameter.message,
+      });
+    } else if (
+      jenis &&
+      String(status.subgrp).toUpperCase() !==
+        `ORDERAN${String(jenis.nama).toUpperCase()}`
+    ) {
+      issues.push({
+        path: ['statusjob'],
+        message: `JENIS STATUS JOB ${String(status.text).toUpperCase()} TIDAK TERSEDIA UNTUK JENIS ORDERAN ${String(jenis.nama).toUpperCase()}`,
+      });
+    }
+    if (issues.length) throw new BadRequestException(issues);
+    return { statusNama: String(status?.text ?? '') };
+  }
+
+  /**
+   * Setiap job harus orderan muatan yang ada, dan belum punya status yang
+   * sama (di tanggal mana pun) di luar baris kelompok ini sendiri
+   * (`ownIds`: baris yang sedang diedit/diganti).
+   */
+  private async assertJobValid(
+    group: StatusJobGroup,
+    jobs: string[],
+    ownIds: string[],
+    statusNama: string,
+    trx: Knex.Transaction,
+  ): Promise<void> {
+    const found: { id: string }[] = await trx('orderanmuatan')
+      .whereIn('id', jobs)
+      .select('id');
+    const foundIds = new Set(found.map((r) => String(r.id)));
+    if (jobs.some((job) => !foundIds.has(job))) {
+      throw new BadRequestException('JOB YANG DIPILIH TIDAK DITEMUKAN.');
+    }
+
+    const dup: { job_nama: string | null; tglstatus: string }[] = await trx(
+      `${this.tableName} as s`,
+    )
+      .join('orderanmuatan as c', 'c.id', 's.job')
+      .select(
+        'c.nobukti as job_nama',
+        trx.raw("to_char(s.tglstatus, 'DD-MM-YYYY') as tglstatus"),
+      )
+      .where('s.statusjob', group.statusjob)
+      .whereIn('s.job', jobs)
+      .modify((qb) => {
+        if (ownIds.length) qb.whereNotIn('s.id', ownIds);
+      })
+      .limit(1);
+    if (dup.length) {
+      throw new BadRequestException(
+        `JOB ${String(dup[0].job_nama ?? '').toUpperCase()} SUDAH MEMILIKI STATUS ` +
+          `${statusNama.toUpperCase()} PADA TANGGAL ${dup[0].tglstatus}.`,
+      );
+    }
+  }
+
+  // ─── Posisi grid ───────────────────────────────────────────────────────────
+
+  /**
+   * Posisi kelompok `key` pada urutan & filter grid header, lalu jendela 5
+   * halaman di sekitarnya. row_number() memakai ORDER BY yang sama dengan
+   * findAll, jadi tie diperlakukan identik tanpa kasus khusus.
+   */
+  private async buildGridWindow(
+    key: string,
+    ctx: GridContext,
+    db: Knex,
+  ): Promise<GridWindow> {
+    const limit = Number(ctx.limit) > 0 ? Number(ctx.limit) : 50;
+    const filters = ctx.filters ?? {};
+    const search = ctx.search ?? '';
+    const { col, dir } = this.resolveGroupOrder(ctx.sortBy, ctx.sortDirection);
+
+    const totalRow = await db
+      .from(this.sourceGrup())
+      .count('u.id as total')
+      .modify((qb) => this.applyGroupFilters(qb, filters, search))
+      .first();
+    const totalItems = Number(totalRow?.total ?? 0);
+
+    // `dir` berasal dari whitelist ('asc' | 'desc'), aman diinterpolasi.
+    const ranked = db
+      .from(this.sourceGrup())
+      .select(
+        'u.id',
+        db.raw(
+          `row_number() over (order by u.?? ${dir}, u.id ${dir}) as posisi`,
+          [col],
+        ),
+      )
+      .modify((qb) => this.applyGroupFilters(qb, filters, search))
+      .as('x');
+    const rankRow: { posisi?: string | number } | undefined = await db
+      .from(ranked)
+      .select('x.posisi')
+      .where('x.id', key)
+      .first();
+    // Kelompok tidak lolos filter aktif (mis. jenis status lain) -> halaman 1.
+    const posisi = Number(rankRow?.posisi ?? 1);
+
+    const pageNumber = Math.max(1, Math.ceil(posisi / limit));
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+    const fetchedPages = getFetchedPages(pageNumber, totalPages);
+    const startPage = fetchedPages[0];
+    const endPage = fetchedPages[fetchedPages.length - 1];
+
+    const result = await this.findAll(
+      {
+        search,
+        filters: filters as Record<string, string | number>,
+        pagination: {
+          page: startPage,
+          limit: (endPage - startPage + 1) * limit,
+          customOffset: (startPage - 1) * limit,
+        },
+        sort: { sortBy: ctx.sortBy ?? DEFAULT_SORT_GROUP, sortDirection: dir },
+        isLookUp: false,
+        useCustomOffset: true,
+      },
+      db,
+    );
+    const rows = result.data;
+    const pagedData: Record<number, StatusJobGroupRow[]> = {};
+    fetchedPages.forEach((p, i) => {
+      pagedData[p] = rows.slice(i * limit, (i + 1) * limit);
+    });
+    const { zeroBasedIndex } = calculateItemIndex(posisi, fetchedPages, limit);
+
+    return {
+      itemIndex: Math.max(0, zeroBasedIndex),
+      pageNumber,
+      fetchedPages,
+      pagedData,
+    };
+  }
+
+  // ─── CRUD ──────────────────────────────────────────────────────────────────
+
+  /**
+   * Tambah job ke kelompok (tglstatus, jenisorder_id, statusjob). Bila
+   * kelompok itu sudah ada, job baru masuk ke kelompok yang sama (seperti
+   * sebelumnya), selama kelompok tidak sedang diedit pengguna lain.
+   */
+  async create(
+    dto: CreateStatusjobDto & GridContext,
+    trx: Knex.Transaction,
+  ): Promise<GridWindow & { newItem: StatusJobGroupRow }> {
+    try {
+      const group = this.toGroup(dto);
+      const key = this.groupKey(group);
+      const modifiedby = dto.modifiedby ?? '';
+
+      await this.assertTidakDikunci(key, modifiedby, trx);
+      const { statusNama } = await this.assertReferensiAda(group, trx);
+      const jobs = dto.details.map((row) => String(row.job).trim());
+      await this.assertJobValid(group, jobs, [], statusNama, trx);
+
+      const now = this.utilsService.getTime();
+      for (const row of dto.details) {
+        const record = {
+          id: await uuidV7(trx),
+          statusjob: group.statusjob,
+          job: String(row.job).trim(),
+          tglstatus: group.tglstatus,
+          keterangan: String(row.keterangan).trim().toUpperCase(),
+          jenisorder_id: group.jenisorder_id,
+          modifiedby,
+          created_at: now,
+          updated_at: now,
+        };
+        await trx(this.tableName).insert(record);
         await this.logTrailService.create(
           {
             namatabel: this.tableName,
-            postingdari: `ADD STATUS JOB`,
-            idtrans: result[0].id,
-            nobuktitrans: result[0].id,
+            postingdari: 'ADD STATUS JOB',
+            idtrans: record.id,
+            nobuktitrans: record.id,
             aksi: 'ADD',
-            datajson: JSON.stringify(result[0]),
-            modifiedby: result[0]?.modifiedby,
+            datajson: JSON.stringify(record),
+            modifiedby,
           },
           trx,
         );
       }
 
-      const { data: allData, pagination } = await this.findAll(
-        {
-          search,
-          filters,
-          pagination: { page, limit: 0 },
-          sort: { sortBy, sortDirection },
-          isLookUp: false,
-        },
-        trx,
-      );
-
-      let dataIndex = allData.findIndex((item) => item.id === result[0].id);
-      if (dataIndex === -1) {
-        dataIndex = 0;
-      }
-      const pageNumber = pagination?.currentPage;
-
-      await this.redisService.set(
-        `${this.tableName}-allItems`,
-        JSON.stringify(allData),
-      );
-
-      return {
-        status: HttpStatus.OK,
-        message: 'Proses create status job berhasil dijalankan.',
-        pageNumber,
-        dataIndex,
-      };
+      const newItem = (await this.findGroupRow(key, trx)) as StatusJobGroupRow;
+      const grid = await this.buildGridWindow(key, dto, trx);
+      return { newItem, ...grid };
     } catch (error) {
-      console.error('Error processing status job :', error.message);
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new InternalServerErrorException('Failed to process status job ');
+      throw this.toHttpError(
+        error,
+        'GAGAL MENYIMPAN DATA STATUS JOB.',
+        'simpan',
+      );
     }
   }
 
+  /** Grid header: satu baris per kelompok. */
   async findAll(
-    { search, filters, pagination, sort, isLookUp }: FindAllParams,
-    trx: any,
-  ) {
+    params: FindAllParams,
+    db: Knex,
+  ): Promise<StatusJobGroupListResult> {
+    const { search, filters, pagination, sort, useCustomOffset } = params;
     try {
-      let { page, limit } = pagination ?? {};
-      page = page ?? 1;
-      limit = limit ?? 0;
+      const page = Number(pagination?.page) || 1;
+      const limit = Number(pagination?.limit) || 0; // 0 = tanpa limit
 
-      console.log('filters di findAll', filters);
-      // const tempStatusJob = `##temp_hasil${Math.random().toString(36).substring(2, 15)}`;
-      // const tempGroupBy = `##temp_hasil${Math.random().toString(36).substring(2, 15)}`;
-      // await trx.schema.createTable(tempStatusJob, (t) => {
-      //   t.bigInteger('id').nullable();
-      //   t.date('tglstatus').nullable();
-      //   t.bigInteger('jenisorder_id').nullable();
-      //   t.bigInteger('statusjob').nullable();
-      // });
+      const countRow = await db
+        .from(this.sourceGrup())
+        .count('u.id as total')
+        .modify((qb) => this.applyGroupFilters(qb, filters, search))
+        .first();
+      const total = Number(countRow?.total ?? 0);
 
-      // await trx.schema.createTable(tempGroupBy, (t) => {
-      //   t.date('tglstatus').nullable();
-      // });
+      const query = db
+        .from(this.sourceGrup())
+        .select(this.groupColumns(db))
+        .modify((qb) => this.applyGroupFilters(qb, filters, search))
+        .modify((qb) =>
+          this.applyGroupOrder(qb, sort?.sortBy, sort?.sortDirection),
+        );
 
-      // await trx(tempStatusJob).insert(
-      //   trx
-      //     .select(
-      //       'a.id',
-      //       'a.tglstatus',
-      //       'a.jenisorder_id',
-      //       'a.statusjob'
-      //     )
-      //     .from(`${this.tableName} as a`)
-      // );
-      // console.log('await trx(tempStatusJob).select(*)', await trx(tempStatusJob).select('*'));
-
-      // await trx(tempGroupBy).insert(
-      //   trx
-      //   .select(
-      //     "u.tglstatus as tglstatus"
-      //   )
-      //   .from(`${this.tableName} as u`)
-      //   .groupBy('u.tglstatus')
-      // );
-      // console.log('await trx(tempGroupBy).select(*)', await trx(tempGroupBy).select('*'));
-
-      // const query = trx(`${tempGroupBy} as u`)
-      //   .select(
-      //     'temp.id',
-      //     trx.raw("TO_CHAR(u.tglstatus, 'DD-MM-YYYY') as tglstatus")
-      //   )
-      //   .innerJoin(`${tempStatusJob} as temp`, 'u.tglstatus', 'temp.tglstatus');
-
-      const query = trx(`${this.tableName} as u`)
-        .select([trx.raw("TO_CHAR(u.tglstatus, 'DD-MM-YYYY') as tglstatus")])
-        .groupBy('u.tglstatus');
-
-      if (filters?.jenisOrderan) {
-        query.where('u.jenisorder_id', filters?.jenisOrderan);
+      if (limit > 0) {
+        const offset =
+          useCustomOffset && pagination?.customOffset !== undefined
+            ? pagination.customOffset
+            : (page - 1) * limit;
+        query.offset(offset).limit(limit);
       }
 
-      if (filters?.jenisStatusJob) {
-        query.where('u.statusjob', filters?.jenisStatusJob);
+      const data: StatusJobGroupRow[] = await query;
+      return {
+        data,
+        type: total > 500 ? 'json' : 'local',
+        total,
+        pagination: {
+          currentPage: page,
+          totalPages: limit > 0 ? Math.ceil(total / limit) : 1,
+          totalItems: total,
+          itemsPerPage: limit,
+        },
+      };
+    } catch (error) {
+      this.logger.error(
+        'Gagal mengambil data status job',
+        (error as Error)?.stack,
+      );
+      throw new InternalServerErrorException(
+        'GAGAL MENGAMBIL DATA STATUS JOB.',
+      );
+    }
+  }
+
+  /**
+   * Grid detail: job-job pada satu tanggal (disaring jenis order & jenis
+   * status bila dikirim). Tanpa `limit` seluruh baris dikembalikan.
+   */
+  async findDetail(
+    tglstatus: string,
+    params: FindAllParams,
+    db: Knex,
+  ): Promise<StatusJobDetailListResult> {
+    const { search, filters, pagination, sort } = params;
+    try {
+      const tgl = formatDateToSQL(String(tglstatus ?? '').trim());
+      if (!tgl) {
+        throw new BadRequestException('TANGGAL TIDAK VALID (DD-MM-YYYY).');
       }
+      const page = Number(pagination?.page) || 1;
+      const limit = Number(pagination?.limit) || 0; // 0 = tanpa limit
 
-      if (filters?.tglDari && filters?.tglSampai) {
-        const tglDariFormatted = formatDateToSQL(String(filters?.tglDari));
-        const tglSampaiFormatted = formatDateToSQL(String(filters?.tglSampai));
+      const countRow = await db
+        .from(this.source())
+        .count('u.id as total')
+        .modify((qb) => this.applyDetailFilters(qb, tgl, filters, search))
+        .first();
+      const total = Number(countRow?.total ?? 0);
 
-        query.whereBetween('u.tglstatus', [
-          tglDariFormatted,
-          tglSampaiFormatted,
+      const query = db
+        .from(this.source())
+        .select(this.detailColumns(db))
+        .modify((qb) => this.applyDetailFilters(qb, tgl, filters, search))
+        .modify((qb) =>
+          this.applyDetailOrder(qb, sort?.sortBy, sort?.sortDirection),
+        );
+      if (limit > 0) query.offset((page - 1) * limit).limit(limit);
+
+      const data: StatusJobDetailRow[] = await query;
+      return {
+        data,
+        type: total > 500 ? 'json' : 'local',
+        total,
+        pagination: {
+          currentPage: page,
+          totalPages: limit > 0 ? Math.ceil(total / limit) : 1,
+          totalItems: total,
+          itemsPerPage: limit > 0 ? limit : total,
+        },
+      };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      this.logger.error(
+        'Gagal mengambil detail status job',
+        (error as Error)?.stack,
+      );
+      throw new InternalServerErrorException(
+        'GAGAL MENGAMBIL DATA STATUS JOB.',
+      );
+    }
+  }
+
+  /**
+   * Simpan perubahan kelompok: baris yang dihapus dari form ikut terhapus,
+   * baris berid diperbarui, baris tanpa id ditambahkan. Tanggal kelompok tidak
+   * bisa diubah (memindah tanggal = hapus lalu tambah).
+   */
+  async update(
+    tglstatus: string,
+    dto: UpdateStatusjobDto & GridContext,
+    trx: Knex.Transaction,
+  ): Promise<GridWindow & { updatedItem: StatusJobGroupRow }> {
+    try {
+      const pathDate = formatDateToSQL(String(tglstatus ?? '').trim());
+      if (!pathDate) {
+        throw new BadRequestException('TANGGAL TIDAK VALID (DD-MM-YYYY).');
+      }
+      if (formatDateToSQL(dto.tglstatus) !== pathDate) {
+        throw new BadRequestException([
+          { path: ['tglstatus'], message: 'TANGGAL TIDAK DAPAT DIUBAH' },
         ]);
       }
+      const group = this.toGroup({ ...dto, tglstatus: pathDate });
+      const key = this.groupKey(group);
+      const modifiedby = dto.modifiedby ?? '';
 
-      if (search) {
-        const sanitizedValue = String(search);
-        query.where((builder) => {
-          builder.orWhereRaw("TO_CHAR(u.tglstatus, 'DD-MM-YYYY') ILIKE ?", [
-            `%${sanitizedValue}%`,
-          ]);
-        });
+      const existing: {
+        id: string;
+        job: string | null;
+        keterangan: string | null;
+      }[] = await trx(this.tableName)
+        .where({
+          tglstatus: group.tglstatus,
+          jenisorder_id: group.jenisorder_id,
+          statusjob: group.statusjob,
+        })
+        .select('*');
+      if (!existing.length) {
+        throw new NotFoundException('DATA STATUS JOB TIDAK DITEMUKAN.');
       }
 
-      if (filters) {
-        for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value);
+      await this.assertTidakDikunci(key, modifiedby, trx);
+      const { statusNama } = await this.assertReferensiAda(group, trx);
 
-          if (
-            key === 'tglDari' ||
-            key === 'tglSampai' ||
-            key === 'jenisOrderan' ||
-            key === 'jenisStatusJob'
-          ) {
-            continue; // Lewati filter jika key adalah 'tglDari' atau 'tglSampai'
-          }
-
-          if (value) {
-            if (key === 'tglstatus') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY') ILIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
-            } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
-            }
-          }
-        }
-      }
-
-      // switch (true) {
-      //   case !!search:
-      //     const sanitizedValue = String(search).trim();
-      //     query.where((builder) => {
-      //       builder
-      //         .orWhereRaw("TO_CHAR(u.tglstatus, 'DD-MM-YYYY') ILIKE ?", [
-      //           `%${sanitizedValue}%`,
-      //         ])
-      //     });
-
-      //     // const sanitized = String(search).trim();
-      //     // query.where((qb) => {
-      //     //   const searchFields = Object.keys(filters || {}).filter(
-      //     //     (k) => !['tglDari', 'tglSampai'].includes(k) && filters![k],
-      //     //   );
-      //     //   console.log('searchFields', searchFields);
-
-      //     //   searchFields.forEach((field) => {
-      //     //     qb.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
-      //     //   });
-      //     // });
-
-      //     break;
-      //   case !!filters:
-      //     if (filters?.jenisOrderan) {
-      //       query.where('u.jenisorder_id', filters?.jenisOrderan)
-      //     }
-
-      //     for (const [key, value] of Object.entries(filters)) {
-      //       const sanitizedValue = String(value);
-      //       if (key === 'tglDari' || key === 'tglSampai' || key === 'jenisOrderan') continue;
-
-      //       if (value) {
-      //         if (
-      //           key === 'tglstatus'
-      //         ) {
-      //           query.andWhereRaw(
-      //             "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-      //             [key, `%${sanitizedValue}%`],
-      //           );
-      //         } else {
-      //           query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
-      //         }
-      //       }
-      //     }
-      //     break;
-      // }
-
-      if (limit > 0) {
-        const offset = (page - 1) * limit;
-        query.limit(limit).offset(offset);
-      }
-
-      if (sort?.sortBy && sort?.sortDirection) {
-        query.orderBy(sort.sortBy, sort.sortDirection);
-      }
-
-      const result = await trx(this.tableName).count('id as total').first();
-      const total = result?.total as number;
-      const totalPages = Math.ceil(total / limit);
-      const data = await query;
-      console.log('data findAll', data);
-      const responseType = Number(total) > 500 ? 'json' : 'local';
-
-      return {
-        data: data,
-        type: responseType,
-        total,
-        pagination: {
-          currentPage: Number(page),
-          totalPages: totalPages,
-          totalItems: total,
-          itemsPerPage: limit > 0 ? limit : total,
-        },
-      };
-    } catch (error) {
-      console.error('Error to findAll Status Job', error);
-      throw new Error(error);
-    }
-  }
-
-  async findOne(
-    trx: any,
-    { search, filters, pagination, sort, isLookUp }: FindAllParams,
-    tglstatus: any,
-  ) {
-    try {
-      const { jenisOrderan, jenisStatusJob, ...filtersWithoutTanggal } =
-        filters ?? {};
-      console.log(
-        'filters',
-        filtersWithoutTanggal,
-        'tglstatus',
-        tglstatus.tglstatus,
-        'jenisOrderan',
-        jenisOrderan,
-        'jenisStatusJob',
-        jenisStatusJob,
+      const existingById = new Map(
+        existing.map((row) => [String(row.id), row]),
       );
-
-      const cleanTglstatus = tglstatus.tglstatus.replace(/"/g, '');
-      const formatTglStatus = formatDateToSQL(cleanTglstatus);
-      let joinTable;
-      let { page, limit } = pagination ?? {};
-      page = page ?? 1;
-      limit = 0;
-
-      const getJenisOrderanMuatan = await trx
-        .from(trx.raw(`jenisorder`))
-        .select('id')
-        .where('nama', 'MUATAN')
-        .first();
-      const getJenisOrderanBongkaran = await trx
-        .from(trx.raw(`jenisorder`))
-        .select('id')
-        .where('nama', 'BONGKARAN')
-        .first();
-      const getJenisOrderanImport = await trx
-        .from(trx.raw(`jenisorder`))
-        .select('id')
-        .where('nama', 'IMPORT')
-        .first();
-      const getJenisOrderanExport = await trx
-        .from(trx.raw(`jenisorder`))
-        .select('id')
-        .where('nama', 'EKSPORT')
-        .first();
-
-      switch (jenisOrderan) {
-        case getJenisOrderanMuatan?.id:
-          joinTable = 'orderanmuatan';
-          break;
-        // case 'IMPORT':
-        //   service = this.hitungmodalimportService;
-        //   break;
-        // case 'EXPORT':
-        //   service = this.hitungmodalexportService;
-        //   break;
-        default:
-          joinTable = 'orderanmuatan';
-          break;
-      }
-
-      const query = trx(`${this.tableName} as u`)
-        .select([
-          'u.id',
-          'u.statusjob',
-          trx.raw("TO_CHAR(u.tglstatus, 'DD-MM-YYYY') as tglstatus"),
-          'u.job',
-          'u.jenisorder_id as jenisorderan_id',
-          'u.keterangan',
-          'u.modifiedby',
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-          'c.nobukti as job_nama',
-          trx.raw("TO_CHAR(d.tglbukti, 'DD-MM-YYYY') as tglorder"),
-          'c.nocontainer as nocontainer',
-          'c.noseal as noseal',
-          'c.shipper_id as shipper_id',
-          'e.nama as shipper_nama',
-          'c.nosp as nosp',
-          'c.lokasistuffing as lokasistuffing',
-          'f.keterangan as lokasistuffing_nama',
-          'b.nama as jenisorder_nama',
-          'parameter.text as statusjob_nama',
-        ])
-        .leftJoin('jenisorder as b', 'u.jenisorder_id', 'b.id')
-        .leftJoin(`${joinTable} as c`, 'u.job', 'c.id')
-        .leftJoin('orderanheader as d', 'c.orderan_id', 'd.id')
-        .leftJoin('shipper as e', 'c.shipper_id', 'e.id')
-        .leftJoin('hargatrucking as f', 'c.lokasistuffing', 'f.id')
-        .leftJoin('parameter', 'u.statusjob', 'parameter.id')
-        .where('u.tglstatus', formatTglStatus);
-
-      if (
-        filters?.jenisOrderan &&
-        filters?.jenisOrderan !== 'null' &&
-        filters?.jenisOrderan !== null
-      ) {
-        query.where('u.jenisorder_id', Number(filters?.jenisOrderan));
-      }
-
-      if (
-        filters?.jenisStatusJob &&
-        filters?.jenisStatusJob !== 'null' &&
-        filters?.jenisStatusJob !== null
-      ) {
-        query.where('u.statusjob', Number(filters?.jenisStatusJob));
-      }
-
-      if (search) {
-        const sanitizedValue = String(search);
-        query.where((builder) => {
-          builder
-            .orWhere('c.nobukti', 'ilike', `%${sanitizedValue}%`)
-            .orWhereRaw("TO_CHAR(d.tglbukti, 'DD-MM-YYYY') ILIKE ?", [
-              `%${sanitizedValue}%`,
-            ])
-            .orWhere('c.nocontainer', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('c.noseal', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('e.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('c.nosp', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('f.keterangan', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.keterangan', 'ilike', `%${sanitizedValue}%`);
-        });
-      }
-
-      if (filters) {
-        for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value);
-
-          if (key === 'jenisOrderan' || key === 'jenisStatusJob') {
-            continue;
-          }
-
-          if (value) {
-            if (key === 'tglorder') {
-              query.andWhereRaw("TO_CHAR(d.tglbukti, 'DD-MM-YYYY') ILIKE ?", [
-                `%${sanitizedValue}%`,
-              ]);
-            } else if (key === 'job_text') {
-              query.andWhere('c.nobukti', 'ilike', `%${sanitizedValue}%`);
-            } else if (key === 'nocontainer') {
-              query.andWhere('c.nocontainer', 'ilike', `%${sanitizedValue}%`);
-            } else if (key === 'noseal') {
-              query.andWhere('c.noseal', 'ilike', `%${sanitizedValue}%`);
-            } else if (key === 'shipper_text') {
-              query.andWhere('e.nama', 'ilike', `%${sanitizedValue}%`);
-            } else if (key === 'nosp') {
-              query.andWhere('c.nosp', 'ilike', `%${sanitizedValue}%`);
-            } else if (key === 'lokasistuffing_text') {
-              query.andWhere('f.keterangan', 'ilike', `%${sanitizedValue}%`);
-            } else if (key === 'keterangan') {
-              query.andWhere('u.keterangan', 'ilike', `%${sanitizedValue}%`);
-            } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
-            }
-          }
-        }
-      }
-
-      if (limit > 0) {
-        const offset = (page - 1) * limit;
-        query.limit(limit).offset(offset);
-      }
-
-      if (sort?.sortBy && sort?.sortDirection) {
-        if (sort?.sortBy === 'job_text') {
-          query.orderBy('c.nobukti', sort.sortDirection);
-        } else if (sort?.sortBy === 'tglorder') {
-          query.orderBy('d.tglbukti', sort.sortDirection);
-        } else if (sort?.sortBy === 'nocontainer') {
-          query.orderBy('c.nocontainer', sort.sortDirection);
-        } else if (sort?.sortBy === 'noseal') {
-          query.orderBy('c.noseal', sort.sortDirection);
-        } else if (sort?.sortBy === 'shipper_text') {
-          query.orderBy('e.nama', sort.sortDirection);
-        } else if (sort?.sortBy === 'nosp') {
-          query.orderBy('c.nosp', sort.sortDirection);
-        } else if (sort?.sortBy === 'lokasistuffing_text') {
-          query.orderBy('f.keterangan', sort.sortDirection);
-        } else {
-          query.orderBy(`u.${sort.sortBy}`, sort.sortDirection);
-        }
-      }
-
-      const result = await trx(this.tableName).count('id as total').first();
-      const total = result?.total as number;
-      const totalPages = Math.ceil(total / limit);
-      const data = await query;
-      console.log('data', data);
-      const responseType = Number(total) > 500 ? 'json' : 'local';
-
-      return {
-        data: data,
-        type: responseType,
-        total,
-        pagination: {
-          currentPage: Number(page),
-          totalPages: totalPages,
-          totalItems: total,
-          itemsPerPage: limit > 0 ? limit : total,
-        },
-      };
-    } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
-    }
-  }
-
-  async update(tglstatus: string, data: any, trx: any) {
-    try {
-      const {
-        sortBy,
-        sortDirection,
-        filters,
-        search,
-        page,
-        limit,
-        method,
-        details,
-        ...updatedData
-      } = data;
-
-      let result;
-      const formatTglStatus = formatDateToSQL(tglstatus);
-      const existingData = await trx(this.tableName)
-        .where('tglstatus', formatTglStatus)
-        .where('jenisorder_id', updatedData.jenisorder_id)
-        .where('statusjob', updatedData.statusjob);
-
-      if (existingData.length < 1) {
-        throw new HttpException(
-          {
-            statusCode: HttpStatus.BAD_REQUEST,
-            message: 'Data Not Found!',
-          },
-          HttpStatus.BAD_REQUEST,
-        );
-      }
-
-      if (details && details.length > 0) {
-        for (const [index, item] of details.entries()) {
-          const payload = {
-            statusjob: updatedData.statusjob,
-            job: item.job,
-            tglstatus: tglstatus,
-            keterangan: item.keterangan,
-            jenisorder_id: updatedData.jenisorder_id,
-            modifiedby: updatedData.modifiedby,
-            updated_at: this.utilsService.getTime(),
-            created_at: this.utilsService.getTime(),
-          };
-
-          Object.keys(payload).forEach((key) => {
-            if (typeof payload[key] === 'string') {
-              const value = payload[key];
-              const dateRegex = /^\d{2}-\d{2}-\d{4}$/;
-
-              if (dateRegex.test(value)) {
-                payload[key] = formatDateToSQL(value);
-              } else {
-                payload[key] = payload[key].toUpperCase();
-              }
-            }
-          });
-
-          result = await trx(this.tableName)
-            .where('id', item.id)
-            .update(payload)
-            .returning('*');
-
-          await this.logTrailService.create(
-            {
-              namatabel: this.tableName,
-              postingdari: `EDIT STATUS JOB`,
-              idtrans: result[0].id,
-              nobuktitrans: result[0].id,
-              aksi: 'ADD',
-              datajson: JSON.stringify(result[0]),
-              modifiedby: result[0]?.modifiedby,
-            },
-            trx,
-          );
-        }
-      } else {
-        const payload = {
-          statusjob: updatedData.statusjob,
-          job: data.job,
-          tglstatus: tglstatus,
-          keterangan: data.keterangan,
-          jenisorder_id: updatedData.jenisorder_id,
-          modifiedby: updatedData.modifiedby,
-          updated_at: this.utilsService.getTime(),
-          created_at: this.utilsService.getTime(),
-        };
-
-        result = await trx(this.tableName)
-          .where('id', data.id)
-          .update(payload)
-          .returning('*');
-        await this.logTrailService.create(
-          {
-            namatabel: this.tableName,
-            postingdari: `EDIT STATUS JOB`,
-            idtrans: result[0].id,
-            nobuktitrans: result[0].id,
-            aksi: 'ADD',
-            datajson: JSON.stringify(result[0]),
-            modifiedby: result[0]?.modifiedby,
-          },
-          trx,
-        );
-      }
-
-      const { data: allData, pagination } = await this.findAll(
-        {
-          search,
-          filters,
-          pagination: { page, limit: 0 },
-          sort: { sortBy, sortDirection },
-          isLookUp: false,
-        },
+      const submitted = dto.details.map((row) => ({
+        id: row.id ? String(row.id) : null,
+        job: String(row.job).trim(),
+        keterangan: String(row.keterangan).trim().toUpperCase(),
+      }));
+      // Baris form yang id-nya bukan milik kelompok ini diperlakukan baru.
+      const keptIds = new Set(
+        submitted
+          .map((row) => row.id)
+          .filter((id): id is string => !!id && existingById.has(id)),
+      );
+      const ownIds = existing.map((row) => String(row.id));
+      await this.assertJobValid(
+        group,
+        submitted.map((row) => row.job),
+        ownIds,
+        statusNama,
         trx,
       );
 
-      // let dataIndex = allData.findIndex((item) => item.tglstatus === result[0].tglstatus);
-      let dataIndex = allData.findIndex((item) => {
-        const tglStatusResult = new Date(result[0].tglstatus).toDateString();
-        const [d, m, y] = item.tglstatus.split('-');
-        const tglStatusAllData = new Date(`${y}-${m}-${d}`).toDateString();
-        return tglStatusResult === tglStatusAllData;
-      });
-      if (dataIndex === -1) {
-        dataIndex = 0;
+      const trail = (
+        aksi: 'ADD' | 'EDIT' | 'DELETE',
+        id: string,
+        data: unknown,
+      ) =>
+        this.logTrailService.create(
+          {
+            namatabel: this.tableName,
+            postingdari: `${aksi} STATUS JOB`,
+            idtrans: id,
+            nobuktitrans: id,
+            aksi,
+            datajson: JSON.stringify(data),
+            modifiedby,
+          },
+          trx,
+        );
+
+      const now = this.utilsService.getTime();
+
+      for (const row of existing) {
+        if (keptIds.has(String(row.id))) continue;
+        await trx(this.tableName).where('id', row.id).delete();
+        await trail('DELETE', String(row.id), row);
       }
 
-      const itemsPerPage = limit || 30;
-      const pageNumber = Math.floor(dataIndex / itemsPerPage) + 1;
-      const endIndex = pageNumber * itemsPerPage;
-      const limitedItems = allData.slice(0, endIndex);
+      for (const row of submitted) {
+        const old = row.id ? existingById.get(row.id) : undefined;
+        if (old && row.id) {
+          if (old.job === row.job && old.keterangan === row.keterangan) {
+            continue;
+          }
+          const changes = {
+            job: row.job,
+            keterangan: row.keterangan,
+            modifiedby,
+            updated_at: now,
+          };
+          await trx(this.tableName).where('id', row.id).update(changes);
+          await trail('EDIT', row.id, { ...old, ...changes });
+        } else {
+          const record = {
+            id: await uuidV7(trx),
+            statusjob: group.statusjob,
+            job: row.job,
+            tglstatus: group.tglstatus,
+            keterangan: row.keterangan,
+            jenisorder_id: group.jenisorder_id,
+            modifiedby,
+            created_at: now,
+            updated_at: now,
+          };
+          await trx(this.tableName).insert(record);
+          await trail('ADD', record.id, record);
+        }
+      }
 
-      await this.redisService.set(
-        `${this.tableName}-allItems`,
-        JSON.stringify(limitedItems),
-      );
+      // Kunci edit milik pengguna ini dilepas begitu tersimpan.
+      await trx('locks')
+        .where({ table: this.tableName, tableid: key, editing_by: modifiedby })
+        .delete();
 
-      return {
-        pageNumber,
-        dataIndex,
-      };
+      const updatedItem = (await this.findGroupRow(
+        key,
+        trx,
+      )) as StatusJobGroupRow;
+      const grid = await this.buildGridWindow(key, dto, trx);
+      return { updatedItem, ...grid };
     } catch (error) {
-      if (error instanceof HttpException) {
-        throw error; // If it's already a HttpException, rethrow it
-      }
-
-      console.error('Error updating status job:', error);
-      throw new Error('Failed to update status job');
+      throw this.toHttpError(
+        error,
+        'GAGAL MENGUBAH DATA STATUS JOB.',
+        'simpan',
+      );
     }
   }
 
-  async delete(id: any, data: any, trx: any) {
+  /** Hapus satu kelompok beserta seluruh jobnya. */
+  async delete(
+    tglstatus: string,
+    dto: Pick<GroupStatusjobDto, 'jenisorder_id' | 'statusjob'>,
+    trx: Knex.Transaction,
+    modifiedby: string,
+  ): Promise<{
+    status: number;
+    message: string;
+    deletedData: StatusJobGroupRow;
+  }> {
     try {
-      let deletedData;
-      const grp = data?.grp ? data.grp : 'DATA STATUS JOB';
-      const getDataRequest = await trx('parameter')
-        .select('id', 'grp', 'subgrp', 'text')
-        .where('grp', grp)
-        .where('text', data.text)
-        .first();
-      console.log(
-        'MASUK DELETE',
-        id,
-        data,
-        grp,
-        getDataRequest,
-        getDataRequest.id,
-      );
+      const group = this.toGroup({ ...dto, tglstatus });
+      const key = this.groupKey(group);
 
-      const getIdStatusJob = await trx(this.tableName)
-        .select('*')
-        .where('statusjob', getDataRequest.id)
-        // .where('job', id)
-        .where('jenisorder_id', data.jenisorder_id)
-        .modify((query) => {
-          if (data?.tglstatus) {
-            const formatTglStatus = formatDateToSQL(data.tglstatus);
-            query.where('tglstatus', formatTglStatus);
-          } else {
-            query.where('job', id).first();
-          }
-        });
+      // Hanya kelompok 'DATA STATUS JOB' (bukan TGL BOOKING milik sistem).
+      const deletedData = await this.findGroupRow(key, trx);
+      const rows: { id: string }[] = deletedData
+        ? await trx(this.tableName)
+            .where({
+              tglstatus: group.tglstatus,
+              jenisorder_id: group.jenisorder_id,
+              statusjob: group.statusjob,
+            })
+            .select('*')
+        : [];
+      const inputGroup = await trx('parameter')
+        .where({ id: group.statusjob, grp: GRP_INPUT })
+        .first('id');
+      if (!deletedData || !rows.length || !inputGroup) {
+        throw new NotFoundException('DATA STATUS JOB TIDAK DITEMUKAN.');
+      }
+      await this.assertTidakDikunci(key, modifiedby, trx);
 
-      if (getIdStatusJob.length != undefined && getIdStatusJob.length > 0) {
-        for (const [index, item] of getIdStatusJob.entries()) {
-          deletedData = await this.utilsService.lockAndDestroy(
-            item.id,
-            this.tableName,
-            'id',
-            trx,
-          );
-
-          await this.logTrailService.create(
-            {
-              namatabel: this.tableName,
-              postingdari: 'DELETE STATUS JOB',
-              idtransss: deletedData.id,
-              nobuktitrans: deletedData.id,
-              aksi: 'DELETE',
-              datajson: JSON.stringify(deletedData),
-              modifiedby: deletedData.modifiedby,
-            },
-            trx,
-          );
-        }
-      } else {
-        deletedData = await this.utilsService.lockAndDestroy(
-          getIdStatusJob.id,
-          this.tableName,
+      await trx(this.tableName)
+        .whereIn(
           'id',
-          trx,
-        );
-        console.log('deletedData', deletedData);
+          rows.map((row) => row.id),
+        )
+        .delete();
+      await trx('locks')
+        .where({ table: this.tableName, tableid: key })
+        .delete();
 
+      for (const row of rows) {
         await this.logTrailService.create(
           {
             namatabel: this.tableName,
             postingdari: 'DELETE STATUS JOB',
-            idtransss: deletedData.id,
-            nobuktitrans: deletedData.id,
+            idtrans: row.id,
+            nobuktitrans: row.id,
             aksi: 'DELETE',
-            datajson: JSON.stringify(deletedData),
-            modifiedby: deletedData.modifiedby,
+            datajson: JSON.stringify(row),
+            modifiedby,
           },
           trx,
         );
       }
-
-      return {
-        status: 200,
-        message: 'Data deleted successfully',
-        deletedData,
-      };
+      return { status: 200, message: 'Data deleted successfully', deletedData };
     } catch (error) {
-      console.error('Error deleting data: ', error);
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new InternalServerErrorException('Failed to delete data');
+      throw this.toHttpError(
+        error,
+        'GAGAL MENGHAPUS DATA STATUS JOB.',
+        'hapus',
+      );
     }
   }
 
-  async checkValidasi(
-    aksi: string,
-    value: any,
-    jenisOrderan: any,
-    jenisStatusJob: any,
-    editedby: any,
-    trx: any,
-  ) {
-    try {
-      const formatTglStatus = formatDateToSQL(value);
-      const getIdStatusJob = await trx(`${this.tableName} as u`)
-        .select(['u.id'])
-        .where('tglstatus', formatTglStatus)
-        .where('statusjob', jenisStatusJob)
-        .where('jenisorder_id', jenisOrderan);
+  // ─── Status milik sistem (approval orderan) ────────────────────────────────
 
-      console.log('aksi', aksi, 'getIdStatusJob', getIdStatusJob);
-
-      if (aksi === 'EDIT') {
-        for (const item of getIdStatusJob) {
-          const forceEdit = await this.locksService.forceEdit(
-            this.tableName,
-            item.id,
-            editedby,
-            trx,
-          );
-
-          return forceEdit;
-        }
-      } else if (aksi === 'DELETE') {
-        for (const item of getIdStatusJob) {
-          // const forceEdit = await this.locksService.forceEdit(
-          //   this.tableName,
-          //   item.id,
-          //   editedby,
-          //   trx,
-          // );
-
-          return {
-            status: 'success',
-            message: 'Data aman untuk dihapus.',
-          };
-        }
-        // return {
-        //   status: 'success',
-        //   message: 'Data aman untuk dihapus.',
-        // };
-      }
-    } catch (error) {
-      console.error('Error di checkValidasi:', error);
-      throw new InternalServerErrorException('Failed to check validation');
+  /**
+   * Status TGL BOOKING yang ditulis sistem saat booking di-approve menjadi
+   * orderan (dipanggil OrderanHeaderService.approval). Tidak ikut mengatur
+   * grid: tidak ada findAll/posisi, dan tidak menyentuh Redis.
+   */
+  async addSystemStatus(
+    input: {
+      job: string;
+      tglstatus: string;
+      jenisorder_id: string;
+      modifiedby: string;
+    },
+    trx: Knex.Transaction,
+  ): Promise<{ status: number; id: string }> {
+    const status = await trx('parameter')
+      .where({ grp: GRP_SISTEM, text: TEXT_TGL_BOOKING })
+      .first('id');
+    if (!status) {
+      throw new InternalServerErrorException(
+        `PARAMETER ${GRP_SISTEM} ${TEXT_TGL_BOOKING} TIDAK DITEMUKAN. HUBUNGI ADMIN.`,
+      );
     }
-  }
-
-  async exportToExcel(data: any[], trx: any) {
-    const workbook = new Workbook();
-    const worksheet = workbook.addWorksheet('Data Export');
-
-    // Header laporan
-    worksheet.mergeCells('A1:I1'); // Ubah dari E1 ke D1 karena hanya 4 kolom
-    worksheet.mergeCells('A2:I2'); // Ubah dari E2 ke D2 karena hanya 4 kolom
-    worksheet.mergeCells('A3:I3'); // Ubah dari E3 ke D3 karena hanya 4 kolom
-
-    worksheet.getCell('A1').value = 'PT. TRANSPORINDO AGUNG SEJAHTERA';
-    worksheet.getCell('A2').value = 'LAPORAN STATUS JOB';
-    worksheet.getCell('A3').value = 'Data Export';
-
-    ['A1', 'A2', 'A3'].forEach((cellKey, i) => {
-      worksheet.getCell(cellKey).alignment = {
-        horizontal: 'center',
-        vertical: 'middle',
-      };
-      worksheet.getCell(cellKey).font = {
-        name: 'Tahoma',
-        size: i === 0 ? 14 : 10,
-        bold: true,
-      };
-    });
-
-    let currentRow = 5;
-
-    for (const h of data) {
-      const headerInfo = [
-        ['Tgl Status', h.tglstatus ?? ''],
-        ['Jenis Orderan', h.jenisorder_nama ?? ''],
-        ['Jenis Status', h.statusjob_nama ?? ''],
-      ];
-
-      const details = [
-        {
-          job: h.job_nama,
-          tglorder: h.tglorder,
-          nocontainer: h.nocontainer,
-          noseal: h.noseal,
-          shipper: h.shipper_nama,
-          nosp: h.nosp,
-          lokasistuffing: h.lokasistuffing_nama,
-          keterangan: h.keterangan,
-        },
-      ];
-
-      // Merge kolom A dan B untuk seluruh area header info
-      const headerStartRow = currentRow;
-      const headerEndRow = currentRow + headerInfo.length - 1;
-
-      headerInfo.forEach(([label, value]) => {
-        worksheet.getCell(`A${currentRow}`).value = label;
-        worksheet.getCell(`A${currentRow}`).font = {
-          bold: true,
-          name: 'Tahoma',
-          size: 10,
-        };
-        worksheet.getCell(`C${currentRow}`).value = value;
-        worksheet.getCell(`C${currentRow}`).font = {
-          name: 'Tahoma',
-          size: 10,
-        };
-        currentRow++;
-      });
-
-      for (let row = headerStartRow; row <= headerEndRow; row++) {
-        worksheet.mergeCells(`A${row}:B${row}`);
-      }
-
-      currentRow++;
-
-      if (details.length > 0) {
-        const tableHeaders = [
-          'NO.',
-          'JOB',
-          'TGL ORDER',
-          'NO CONTAINER',
-          'NO SEAL',
-          'SHIPPER',
-          'NO SP',
-          'LOKASI STUFFING',
-          'KETERANGAN',
-        ];
-
-        tableHeaders.forEach((header, index) => {
-          const cell = worksheet.getCell(currentRow, index + 1);
-          cell.value = header;
-          cell.fill = {
-            type: 'pattern',
-            pattern: 'solid',
-            fgColor: { argb: 'FFFF00' },
-          };
-          cell.font = {
-            bold: true,
-            name: 'Tahoma',
-            size: 10,
-          };
-          cell.alignment = {
-            horizontal: 'center',
-            vertical: 'middle',
-          };
-          cell.border = {
-            top: { style: 'thin' },
-            left: { style: 'thin' },
-            bottom: { style: 'thin' },
-            right: { style: 'thin' },
-          };
-        });
-        currentRow++;
-
-        details.forEach((d: any, detailIndex: number) => {
-          const rowValues = [
-            detailIndex + 1,
-            d.job ?? '',
-            d.tglorder ?? '',
-            d.nocontainer ?? '',
-            d.noseal ?? '',
-            d.shipper ?? '',
-            d.nosp ?? '',
-            d.lokasistuffing ?? '',
-            d.keterangan ?? '',
-          ];
-
-          rowValues.forEach((value, colIndex) => {
-            const cell = worksheet.getCell(currentRow, colIndex + 1);
-            cell.value = value;
-            cell.font = {
-              name: 'Tahoma',
-              size: 10,
-            };
-
-            if (colIndex === 0) {
-              cell.alignment = { horizontal: 'center', vertical: 'middle' };
-            } else {
-              cell.alignment = { horizontal: 'left', vertical: 'middle' };
-            }
-
-            cell.border = {
-              top: { style: 'thin' },
-              left: { style: 'thin' },
-              bottom: { style: 'thin' },
-              right: { style: 'thin' },
-            };
-          });
-          currentRow++;
-        });
-
-        currentRow++;
-      }
+    const tglstatus = formatDateToSQL(input.tglstatus);
+    if (!tglstatus) {
+      throw new BadRequestException('TANGGAL STATUS JOB TIDAK VALID.');
     }
 
-    worksheet.getColumn(1).width = 6;
-    worksheet.getColumn(2).width = 35;
-    worksheet.getColumn(3).width = 25;
-    worksheet.getColumn(4).width = 30;
-    worksheet.getColumn(5).width = 40;
-    worksheet.getColumn(6).width = 30;
-
-    const tempDir = path.resolve(process.cwd(), 'tmp');
-    if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
-
-    const tempFilePath = path.resolve(
-      tempDir,
-      `laporan_status_job_${Date.now()}.xlsx`,
+    const now = this.utilsService.getTime();
+    const record = {
+      id: await uuidV7(trx),
+      statusjob: String(status.id),
+      job: String(input.job),
+      tglstatus,
+      keterangan: null,
+      jenisorder_id: input.jenisorder_id,
+      modifiedby: input.modifiedby,
+      created_at: now,
+      updated_at: now,
+    };
+    await trx(this.tableName).insert(record);
+    await this.logTrailService.create(
+      {
+        namatabel: this.tableName,
+        postingdari: 'ADD STATUS JOB',
+        idtrans: record.id,
+        nobuktitrans: record.id,
+        aksi: 'ADD',
+        datajson: JSON.stringify(record),
+        modifiedby: input.modifiedby,
+      },
+      trx,
     );
-
-    await workbook.xlsx.writeFile(tempFilePath);
-    return tempFilePath;
+    // `status` dibandingkan pemanggil dengan hasil GlobalService.approval.
+    return { status: HttpStatus.OK, id: record.id };
   }
+
+  /**
+   * Hapus status TGL BOOKING milik satu job (dipanggil
+   * OrderanHeaderService.nonApproval). Tidak ada baris = tidak ada yang
+   * dihapus (bukan error).
+   */
+  async removeSystemStatusByJob(
+    input: { job: string; jenisorder_id?: string | null },
+    modifiedby: string,
+    trx: Knex.Transaction,
+  ): Promise<{ status: number; deleted: number }> {
+    const status = await trx('parameter')
+      .where({ grp: GRP_SISTEM, text: TEXT_TGL_BOOKING })
+      .first('id');
+    if (!status) return { status: HttpStatus.OK, deleted: 0 };
+
+    const rows: { id: string }[] = await trx(this.tableName)
+      .where({ statusjob: status.id, job: String(input.job) })
+      .modify((qb) => {
+        if (input.jenisorder_id) qb.where('jenisorder_id', input.jenisorder_id);
+      })
+      .select('*');
+
+    for (const row of rows) {
+      await trx(this.tableName).where('id', row.id).delete();
+      await this.logTrailService.create(
+        {
+          namatabel: this.tableName,
+          postingdari: 'DELETE STATUS JOB',
+          idtrans: row.id,
+          nobuktitrans: row.id,
+          aksi: 'DELETE',
+          datajson: JSON.stringify(row),
+          modifiedby,
+        },
+        trx,
+      );
+    }
+    return { status: HttpStatus.OK, deleted: rows.length };
+  }
+
+  // ─── Report & export ───────────────────────────────────────────────────────
+
+  /** Params detail satu kelompok: filter kolom/search/sort dari grid + kunci kelompok. */
+  private groupQuery(
+    group: StatusJobGroup,
+    { search, filters, sort }: QueryParams,
+  ): { tgl: string; params: QueryParams } {
+    return {
+      tgl: group.tglstatus,
+      params: {
+        search,
+        filters: {
+          ...(filters ?? {}),
+          // Kunci kelompok mengalahkan apa pun yang dikirim di filters.
+          jenisOrderan: group.jenisorder_id,
+          jenisStatusJob: group.statusjob,
+        },
+        sort,
+      },
+    };
+  }
+
+  /**
+   * Data StatusJob.mrt: satu baris per job; kolom header (tglstatus, jenis
+   * order, jenis status) sudah ada di setiap baris view.
+   */
+  async loadReportData(
+    dto: GroupStatusjobDto,
+    {
+      username,
+      judullaporan,
+      search,
+      filters,
+      sort,
+    }: { username: string; judullaporan?: string } & QueryParams,
+    db: Knex,
+  ): Promise<Record<string, string | number | null>[]> {
+    const group = this.toGroup(dto);
+    const { tgl, params } = this.groupQuery(group, { search, filters, sort });
+    const { data } = await this.findDetail(
+      tgl,
+      { ...params, pagination: { page: 1, limit: 0 } },
+      db,
+    );
+    if (!data.length) {
+      throw new NotFoundException('DATA STATUS JOB TIDAK DITEMUKAN.');
+    }
+
+    const now = new Date();
+    const tglcetak =
+      `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
+      `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+
+    return data.map((row) => ({
+      ...row,
+      judullaporan: judullaporan ?? 'LAPORAN STATUS JOB',
+      usercetak: username,
+      tglcetak,
+      judul: 'PT. TRANSPORINDO AGUNG SEJAHTERA',
+    }));
+  }
+
+  /** Info kelompok untuk judul export; 404 bila kelompok tidak ada. */
+  async loadExportGroup(
+    dto: GroupStatusjobDto,
+    db: Knex,
+  ): Promise<StatusJobExportGroup> {
+    const group = this.toGroup(dto);
+    const row = await this.findGroupRow(this.groupKey(group), db);
+    if (!row) throw new NotFoundException('DATA STATUS JOB TIDAK DITEMUKAN.');
+    return {
+      tglstatus: row.tglstatus,
+      jenisorder_nama: row.jenisorder_nama,
+      statusjob_nama: row.statusjob_nama,
+    };
+  }
+
+  /**
+   * Query export: job-job satu kelompok dengan filter kolom/search & sort yang
+   * sama dengan grid detail, tanpa paging (jalur background `.stream()`).
+   */
+  buildExportQuery(
+    dto: GroupStatusjobDto,
+    { search, filters, sort }: QueryParams,
+    db: Knex,
+  ): Knex.QueryBuilder {
+    const { tgl, params } = this.groupQuery(this.toGroup(dto), {
+      search,
+      filters,
+      sort,
+    });
+    return db
+      .from(this.source())
+      .select(this.exportColumns(db))
+      .modify((qb) =>
+        this.applyDetailFilters(qb, tgl, params.filters, params.search),
+      )
+      .modify((qb) =>
+        this.applyDetailOrder(
+          qb,
+          params.sort?.sortBy,
+          params.sort?.sortDirection,
+        ),
+      );
+  }
+
+  async countExportRows(
+    dto: GroupStatusjobDto,
+    { search, filters }: Pick<FindAllParams, 'search' | 'filters'>,
+    db: Knex,
+  ): Promise<number> {
+    const { tgl, params } = this.groupQuery(this.toGroup(dto), {
+      search,
+      filters,
+    });
+    const result = await db
+      .from(this.source())
+      .count('u.id as total')
+      .modify((qb) =>
+        this.applyDetailFilters(qb, tgl, params.filters, params.search),
+      )
+      .first();
+    return Number(result?.total ?? 0);
+  }
+
+  /** Sheet export per kelompok: blok master di atas, daftar job di bawah. */
+  buildExportSheet(group: StatusJobExportGroup): ExportSheetDefinition {
+    return {
+      sheetName: 'Status Job',
+      titleLines: [
+        'PT. TRANSPORINDO AGUNG SEJAHTERA',
+        'LAPORAN STATUS JOB',
+        String(group.statusjob_nama ?? ''),
+      ],
+      infoLines: [
+        {
+          label: 'TGL STATUS',
+          value: group.tglstatus,
+          numFmt: EXCEL_FORMAT.TANGGAL,
+        },
+        { label: 'JENIS ORDERAN', value: group.jenisorder_nama },
+        { label: 'JENIS STATUS', value: group.statusjob_nama },
+      ],
+      headers: [
+        'NO.',
+        'JOB',
+        'TGL ORDER',
+        'NO CONTAINER',
+        'NO SEAL',
+        'SHIPPER',
+        'NO SP',
+        'LOKASI STUFFING',
+        'KETERANGAN',
+      ],
+      columnWidths: [6, 24, 14, 20, 20, 30, 20, 30, 40],
+      columnFormats: [
+        null,
+        null,
+        { numFmt: EXCEL_FORMAT.TANGGAL, align: 'center' },
+        null,
+        null,
+        null,
+        null,
+        null,
+        null,
+      ],
+      mapRow: (row: StatusJobExportRow, rowNumber: number) => [
+        rowNumber,
+        row.job_nama,
+        row.tglorder,
+        row.nocontainer,
+        row.noseal,
+        row.shipper_nama,
+        row.nosp,
+        row.lokasistuffing_nama,
+        row.keterangan,
+      ],
+    };
+  }
+}
+
+export interface StatusJobExportRow {
+  job_nama: string | null;
+  tglorder: string | null;
+  nocontainer: string | null;
+  noseal: string | null;
+  shipper_nama: string | null;
+  nosp: string | null;
+  lokasistuffing_nama: string | null;
+  keterangan: string | null;
 }
