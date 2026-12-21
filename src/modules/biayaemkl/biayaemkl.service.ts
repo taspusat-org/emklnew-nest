@@ -8,7 +8,12 @@ import { CreateBiayaemklDto } from './dto/create-biayaemkl.dto';
 import { UpdateBiayaemklDto } from './dto/update-biayaemkl.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { withUuidV7, formatDateToSQL, UtilsService  } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  formatDateToSQL,
+  UtilsService,
+} from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -159,8 +164,12 @@ export class BiayaemklService {
           'b.statusaktif',
           'b.info',
           'b.modifiedby',
-          trx.raw("TO_CHAR(b.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(b.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(b.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(b.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'p.memo',
           'p.text',
           'p1.nama as biaya_text',
@@ -173,42 +182,14 @@ export class BiayaemklService {
           'p6.text as statustagih_text',
           'p6.memo as statustagih_memo',
         ])
-        .leftJoin(
-          trx.raw('parameter as p'),
-          'b.statusaktif',
-          'p.id',
-        )
-        .leftJoin(
-          trx.raw('biaya as p1'),
-          'b.biaya_id',
-          'p1.id',
-        )
-        .leftJoin(
-          trx.raw('akunpusat as p2'),
-          'b.coahut',
-          'p2.coa',
-        )
+        .leftJoin(trx.raw('parameter as p'), 'b.statusaktif', 'p.id')
+        .leftJoin(trx.raw('biaya as p1'), 'b.biaya_id', 'p1.id')
+        .leftJoin(trx.raw('akunpusat as p2'), 'b.coahut', 'p2.coa')
         // Tabel FK fisik bernama `jenisorder` (bukan `jenisorderan`).
-        .leftJoin(
-          trx.raw('jenisorder as p3'),
-          'b.jenisorder_id',
-          'p3.id',
-        )
-        .leftJoin(
-          trx.raw('parameter as p4'),
-          'b.statusbiayabl',
-          'p4.id',
-        )
-        .leftJoin(
-          trx.raw('parameter as p5'),
-          'b.statusseal',
-          'p5.id',
-        )
-        .leftJoin(
-          trx.raw('parameter as p6'),
-          'b.statustagih',
-          'p6.id',
-        );
+        .leftJoin(trx.raw('jenisorder as p3'), 'b.jenisorder_id', 'p3.id')
+        .leftJoin(trx.raw('parameter as p4'), 'b.statusbiayabl', 'p4.id')
+        .leftJoin(trx.raw('parameter as p5'), 'b.statusseal', 'p5.id')
+        .leftJoin(trx.raw('parameter as p6'), 'b.statustagih', 'p6.id');
 
       if (limit > 0) {
         const offset = (page - 1) * limit;
@@ -232,25 +213,37 @@ export class BiayaemklService {
       );
 
       if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+        const sanitizedValue = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw("TO_CHAR(b.??, 'DD-MM-YYYY HH24:MI:SS') like ?", [
                 field,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (field === 'memo' || field === 'text') {
-              qb.orWhere(`p.${field}`, 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `p.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (field === 'biaya_text') {
-              qb.orWhere('p1.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere('p1.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
             } else if (field === 'coahut_text') {
-              qb.orWhere('p2.keterangancoa', 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                'p2.keterangancoa',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (field === 'jenisorderan_text') {
-              qb.orWhere('p3.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere('p3.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
             } else {
-              qb.orWhere(`b.${field}`, 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `b.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
         });
@@ -261,33 +254,33 @@ export class BiayaemklService {
           if (key === 'tglDari' || key === 'tglSampai') continue;
           if (!rawValue) continue;
 
-          const val = String(rawValue).replace(/\[/g, '[[]');
+          const val = String(rawValue);
 
           if (key === 'created_at' || key === 'updated_at') {
             query.andWhereRaw("TO_CHAR(b.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
               key,
-              `%${val}%`,
+              `%${escapeLike(val)}%`,
             ]);
           } else if (key === 'statusaktif') {
-            query.andWhere('b.statusaktif', 'like', `%${val}%`);
+            query.andWhere('b.statusaktif', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'memo') {
-            query.andWhere('p.memo', 'like', `%${val}%`);
+            query.andWhere('p.memo', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'text') {
-            query.andWhere('p.text', 'like', `%${val}%`);
+            query.andWhere('p.text', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'biaya_text') {
-            query.andWhere('p1.nama', 'like', `%${val}%`);
+            query.andWhere('p1.nama', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'coahut_text') {
-            query.andWhere('p2.keterangancoa', 'like', `%${val}%`);
+            query.andWhere('p2.keterangancoa', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'jenisorderan_text') {
-            query.andWhere('p3.nama', 'like', `%${val}%`);
+            query.andWhere('p3.nama', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'statusbiayabl_text') {
-            query.andWhere('p4.text', 'like', `%${val}%`);
+            query.andWhere('p4.text', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'statusseal_text') {
-            query.andWhere('p5.text', 'like', `%${val}%`);
+            query.andWhere('p5.text', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'statustagih_text') {
-            query.andWhere('p6.text', 'like', `%${val}%`);
+            query.andWhere('p6.text', 'ilike', `%${escapeLike(val)}%`);
           } else {
-            query.andWhere(`b.${key}`, 'like', `%${val}%`);
+            query.andWhere(`b.${key}`, 'ilike', `%${escapeLike(val)}%`);
           }
         }
       }

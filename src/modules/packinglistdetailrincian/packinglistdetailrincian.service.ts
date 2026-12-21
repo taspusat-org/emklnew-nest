@@ -7,7 +7,7 @@ import {
 import { CreatePackinglistdetailrincianDto } from './dto/create-packinglistdetailrincian.dto';
 import { UpdatePackinglistdetailrincianDto } from './dto/update-packinglistdetailrincian.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 
 @Injectable()
@@ -269,8 +269,12 @@ export class PackinglistdetailrincianService {
           'p.berat',
           'p.info',
           'p.modifiedby',
-          trx.raw("TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
         )
         .orderBy('p.created_at', 'desc');
 
@@ -281,22 +285,26 @@ export class PackinglistdetailrincianService {
         (k) => filters![k],
       );
       if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
+        const sanitized = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
-            qb.orWhere(`p.${field}`, 'like', `%${sanitized}%`);
+            qb.orWhere(`p.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           });
         });
       }
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
           if (!value) continue;
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
 
           switch (key) {
             default:
-              query.andWhere(`p.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `p.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
           }
         }
       }
@@ -328,11 +336,14 @@ export class PackinglistdetailrincianService {
       }
       const deletedData: any = [];
       for (const item of dataDetail) {
+        // Daftar id-nya datang dari form; baris yang sudah hilang duluan
+        // (kirim ganda) tidak boleh bikin 404 di tengah penghapusan massal.
         const deletedDataItem = await this.utilsService.lockAndDestroy(
           item.id,
           this.tableName,
           'id',
           trx,
+          { bolehTidakAda: true },
         );
         deletedData.push(deletedDataItem);
       }

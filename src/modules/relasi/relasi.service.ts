@@ -9,7 +9,7 @@ import { UpdateRelasiDto } from './dto/update-relasi.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 @Injectable()
 export class RelasiService {
@@ -31,11 +31,13 @@ export class RelasiService {
       // tidak ada. Tanpa FK, Postgres menerimanya diam-diam sehingga lookup
       // tampil kosong dan perubahan terlihat "tidak tersimpan" — lihat
       // pengeluaranheader.service.ts.
-      ['nama', 'alamat', 'npwp', 'namapajak', 'alamatpajak'].forEach((field) => {
-        if (typeof insertData[field] === 'string') {
-          insertData[field] = insertData[field].toUpperCase();
-        }
-      });
+      ['nama', 'alamat', 'npwp', 'namapajak', 'alamatpajak'].forEach(
+        (field) => {
+          if (typeof insertData[field] === 'string') {
+            insertData[field] = insertData[field].toUpperCase();
+          }
+        },
+      );
 
       console.log('Query: INSERT INTO', this.tableName, 'Data:', insertData);
       const insertedItems = await trx(this.tableName)
@@ -108,8 +110,12 @@ export class RelasiService {
           // CATATAN: tabel `relasi` TIDAK punya kolom editing_by/editing_at.
           // Men-SELECT keduanya bikin MSSQL error 207 "Invalid column name" →
           // GET /relasi 500. Jangan tambah lagi tanpa migrasi kolomnya dulu.
-          trx.raw("TO_CHAR(r.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(r.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(r.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(r.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'statusrelasi.text as statusrelasi_text',
           'statusrelasi.memo as statusrelasi_memo',
           'statustitip.text as statustitip_text',
@@ -154,41 +160,57 @@ export class RelasiService {
       }
 
       if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+        const sanitizedValue = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw("TO_CHAR(r.??, 'DD-MM-YYYY HH24:MI:SS') like ?", [
                 field,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (field === 'coagiro_ket') {
               qb.orWhere(
                 'coagiro.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (field === 'statusrelasi_text') {
-              qb.orWhere('statusrelasi.text', 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                'statusrelasi.text',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (field === 'statustitip_text') {
-              qb.orWhere('statustitip', 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                'statustitip',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (field === 'coapiutang_ket') {
               qb.orWhere(
                 'coapiutang.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (field === 'coahutang_ket') {
               qb.orWhere(
                 'coahutang.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (field === 'titipcabang') {
-              qb.orWhere('cabang.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                'cabang.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              qb.orWhere(`r.${field}`, 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `r.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
         });
@@ -198,13 +220,13 @@ export class RelasiService {
       if (filters) {
         for (const [key, rawValue] of Object.entries(filters)) {
           if (rawValue == null || rawValue === '') continue;
-          const val = String(rawValue).replace(/\[/g, '[[]');
+          const val = String(rawValue);
 
           // timestamp fields (editing_at dihapus: kolom tidak ada di tabel relasi)
           if (['created_at', 'updated_at'].includes(key)) {
             query.andWhereRaw("TO_CHAR(r.??, 'DD-MM-YYYY HH24:MI:SS') like ?", [
               key,
-              `%${val}%`,
+              `%${escapeLike(val)}%`,
             ]);
           }
           // numeric fields
@@ -227,11 +249,23 @@ export class RelasiService {
           } else if (['titipcabang'].includes(key)) {
             query.andWhere(`cabang.nama`, `${val}`);
           } else if (key === 'coagiro_ket') {
-            query.andWhere(`coagiro.keterangancoa`, 'like', `%${val}%`);
+            query.andWhere(
+              `coagiro.keterangancoa`,
+              'ilike',
+              `%${escapeLike(val)}%`,
+            );
           } else if (key === 'coahutang_ket') {
-            query.andWhere(`coahutang.keterangancoa`, 'like', `%${val}%`);
+            query.andWhere(
+              `coahutang.keterangancoa`,
+              'ilike',
+              `%${escapeLike(val)}%`,
+            );
           } else if (key === 'coapiutang_ket') {
-            query.andWhere(`coapiutang.keterangancoa`, 'like', `%${val}%`);
+            query.andWhere(
+              `coapiutang.keterangancoa`,
+              'ilike',
+              `%${escapeLike(val)}%`,
+            );
           }
           // text fields
           else if (
@@ -248,7 +282,7 @@ export class RelasiService {
               'modifiedby',
             ].includes(key)
           ) {
-            query.andWhere(`r.${key}`, 'like', `%${val}%`);
+            query.andWhere(`r.${key}`, 'ilike', `%${escapeLike(val)}%`);
           }
         }
       }
@@ -309,11 +343,13 @@ export class RelasiService {
       // tidak ada. Tanpa FK, Postgres menerimanya diam-diam sehingga lookup
       // tampil kosong dan perubahan terlihat "tidak tersimpan" — lihat
       // pengeluaranheader.service.ts.
-      ['nama', 'alamat', 'npwp', 'namapajak', 'alamatpajak'].forEach((field) => {
-        if (typeof insertData[field] === 'string') {
-          insertData[field] = insertData[field].toUpperCase();
-        }
-      });
+      ['nama', 'alamat', 'npwp', 'namapajak', 'alamatpajak'].forEach(
+        (field) => {
+          if (typeof insertData[field] === 'string') {
+            insertData[field] = insertData[field].toUpperCase();
+          }
+        },
+      );
 
       const hasChanges = this.utilsService.hasChanges(insertData, existingData);
       if (hasChanges) {

@@ -14,6 +14,7 @@ import {
   uuidV7,
   calculateItemIndex,
   getFetchedPages,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -54,10 +55,14 @@ export class TujuankapalService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "to_char(vtk.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
-            query.orWhere(`vtk.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `vtk.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -72,11 +77,11 @@ export class TujuankapalService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("to_char(vtk.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
         // ✅ prefix vtk. agar konsisten dengan alias view
-        qb.andWhere(`vtk.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`vtk.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -513,7 +518,6 @@ export class TujuankapalService {
 
     return Number(result?.total ?? 0);
   }
-
 
   async loadReportData(
     params: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,

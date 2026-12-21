@@ -1,10 +1,20 @@
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import {
+  HttpException,
+  Inject,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { CreateLockDto } from './dto/create-lock.dto';
 import { UpdateLockDto } from './dto/update-lock.dto';
 import { DateTime } from 'luxon';
 import * as bcrypt from 'bcrypt';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { formatDateToSQL, UtilsService, uuidV7 } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  formatDateToSQL,
+  UtilsService,
+  uuidV7,
+} from 'src/utils/utils.service';
 
 @Injectable()
 export class LocksService {
@@ -59,18 +69,18 @@ export class LocksService {
       );
 
       if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
+        const sanitized = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
-            qb.orWhere(`u.${field}`, 'like', `%${sanitized}%`);
+            qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           });
         });
       }
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
 
           if (value) {
             if (
@@ -78,12 +88,16 @@ export class LocksService {
               key === 'updated_at' ||
               key === 'editing_at'
             ) {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -113,6 +127,9 @@ export class LocksService {
         },
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error fetching data:', error);
       throw new Error('Failed to fetch data');
     }

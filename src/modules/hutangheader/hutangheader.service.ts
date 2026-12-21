@@ -12,6 +12,7 @@ import {
   UtilsService,
   calculateItemIndex,
   getFetchedPages,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { numberToTerbilang } from 'src/utils/terbilang';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -139,16 +140,20 @@ export class HutangheaderService {
 
     // Search: OR across all searchable fields
     if (search && searchFields.length > 0) {
-      const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+      const sanitizedValue = String(search).trim();
       qb.where((query: any) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
             query.orWhereRaw(`${formatExpr()} LIKE ?`, [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else {
-            query.orWhere(`${prefix}${field}`, 'like', `%${sanitizedValue}%`);
+            query.orWhere(
+              `${prefix}${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -160,11 +165,18 @@ export class HutangheaderService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const sanitizedValue = String(rawValue).replace(/\[/g, '[[]');
+      const sanitizedValue = String(rawValue);
       if (dateFields.includes(key)) {
-        qb.andWhereRaw(`${formatExpr()} LIKE ?`, [key, `%${sanitizedValue}%`]);
+        qb.andWhereRaw(`${formatExpr()} LIKE ?`, [
+          key,
+          `%${escapeLike(sanitizedValue)}%`,
+        ]);
       } else {
-        qb.andWhere(`${prefix}${key}`, 'like', `%${sanitizedValue}%`);
+        qb.andWhere(
+          `${prefix}${key}`,
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       }
     });
   }

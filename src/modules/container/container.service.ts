@@ -18,6 +18,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { CreateContainerDto } from './dto/create-container.dto';
 import { UpdateContainerDto } from './dto/update-container.dto';
@@ -154,13 +155,13 @@ export class ContainerService {
           if (this.DATE_COLUMNS.includes(key)) {
             group.orWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
               key,
-              `%${term}%`,
+              `%${escapeLike(term)}%`,
             ]);
           } else {
             group.orWhere(
               `u.${this.STATUS_TEXT[key] ?? key}`,
               'ilike',
-              `%${term}%`,
+              `%${escapeLike(term)}%`,
             );
           }
         });
@@ -175,10 +176,10 @@ export class ContainerService {
       } else if (this.DATE_COLUMNS.includes(key)) {
         qb.andWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
-          `%${raw}%`,
+          `%${escapeLike(raw)}%`,
         ]);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${raw}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(raw)}%`);
       }
     });
   }

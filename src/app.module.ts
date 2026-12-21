@@ -85,6 +85,7 @@ import { JenisprosesfeeModule } from './modules/jenisprosesfee/jenisprosesfee.mo
 import { DivisiModule } from './modules/divisi/divisi.module';
 import { JabatanModule } from './modules/jabatan/jabatan.module';
 import { ShipperModule } from './modules/shipper/shipper.module';
+import { ShipperprospekModule } from './modules/shipperprospek/shipperprospek.module';
 import { PengeluaranheaderModule } from './modules/pengeluaranheader/pengeluaranheader.module';
 import { PengeluarandetailModule } from './modules/pengeluarandetail/pengeluarandetail.module';
 import { PenerimaanheaderModule } from './modules/penerimaanheader/penerimaanheader.module';
@@ -234,6 +235,7 @@ import { AsuransiModule } from './modules/asuransi/asuransi.module';
     DivisiModule,
     JabatanModule,
     ShipperModule,
+    ShipperprospekModule,
     PengeluaranheaderModule,
     PengeluarandetailModule,
     PenerimaanheaderModule,

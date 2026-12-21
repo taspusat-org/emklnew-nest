@@ -1,9 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { CreatePengeluarandetailDto } from './dto/create-pengeluarandetail.dto';
 import { UpdatePengeluarandetailDto } from './dto/update-pengeluarandetail.dto';
 // `tandatanya` tidak lagi dipakai: kolom `link` sekarang dibangun di dalam
 // view vpengeluarandetail, bukan di query knex.
-import { withUuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -35,7 +35,8 @@ export class PengeluarandetailService {
     // invalid input syntax for type numeric. Kosong → null (kolom nullable).
     const toNumeric = (value: any): number | null => {
       if (value === null || value === undefined || value === '') return null;
-      if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+      if (typeof value === 'number')
+        return Number.isFinite(value) ? value : null;
       const parsed = parseFloat(String(value).replace(/[^0-9.-]/g, ''));
       return Number.isNaN(parsed) ? null : parsed;
     };
@@ -188,30 +189,35 @@ export class PengeluarandetailService {
     );
 
     if (search) {
-      const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+      const sanitizedValue = String(search).trim();
 
       qb.where((query: any) => {
         searchFields.forEach((field) => {
           if (['created_at', 'updated_at'].includes(field)) {
             query.orWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (field === 'tglinvoiceemkl') {
             // Bertipe date dan di select diformat 'DD-MM-YYYY'; pakai format
             // yang sama supaya yang dicari = yang tampil di grid.
-            query.orWhereRaw("TO_CHAR(p.tglinvoiceemkl, 'DD-MM-YYYY') ilike ?", [
-              `%${sanitizedValue}%`,
-            ]);
+            query.orWhereRaw(
+              "TO_CHAR(p.tglinvoiceemkl, 'DD-MM-YYYY') ilike ?",
+              [`%${escapeLike(sanitizedValue)}%`],
+            );
           } else if (field === 'nominal' || field === 'dpp') {
             // Bertipe numeric: wajib cast ke text dulu. `like` langsung ke
             // kolom numeric bikin "operator does not exist: numeric ~~ unknown".
             query.orWhereRaw('p.??::text like ?', [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else {
-            query.orWhere(`p.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `p.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -223,7 +229,7 @@ export class PengeluarandetailService {
       }
       if (value === null || value === undefined || value === '') continue;
 
-      const sanitizedValue = String(value).replace(/\[/g, '[[]');
+      const sanitizedValue = String(value);
       switch (key) {
         case 'tglinvoiceemkl_dari':
           qb.andWhere('p.tglinvoiceemkl', '>=', sanitizedValue);
@@ -233,34 +239,31 @@ export class PengeluarandetailService {
           break;
         case 'tglinvoiceemkl':
           qb.andWhereRaw("TO_CHAR(p.tglinvoiceemkl, 'DD-MM-YYYY') ilike ?", [
-            `%${sanitizedValue}%`,
+            `%${escapeLike(sanitizedValue)}%`,
           ]);
           break;
         case 'created_at':
         case 'updated_at':
           qb.andWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
             key,
-            `%${sanitizedValue}%`,
+            `%${escapeLike(sanitizedValue)}%`,
           ]);
           break;
         case 'nominal':
         case 'dpp':
-          qb.andWhereRaw('p.??::text like ?', [key, `%${sanitizedValue}%`]);
+          qb.andWhereRaw('p.??::text like ?', [
+            key,
+            `%${escapeLike(sanitizedValue)}%`,
+          ]);
           break;
         default:
-          qb.andWhere(`p.${key}`, 'ilike', `%${sanitizedValue}%`);
+          qb.andWhere(`p.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     }
   }
 
   async findAll(
-    {
-      search,
-      filters,
-      pagination,
-      sort,
-      useCustomOffset,
-    }: FindAllParams,
+    { search, filters, pagination, sort, useCustomOffset }: FindAllParams,
     trx: any,
   ) {
     const { page = 1, limit = 0, customOffset } = pagination ?? {};
@@ -321,8 +324,12 @@ export class PengeluarandetailService {
           'p.penerimaanemklheader_nobukti',
           'p.info',
           'p.modifiedby',
-          trx.raw("TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'p.link',
         )
         .where('p.nobukti', safeFilters.nobukti);
@@ -364,7 +371,8 @@ export class PengeluarandetailService {
 
       const data = await query;
 
-      const totalPages = Number(limit) > 0 ? Math.ceil(total / Number(limit)) : 1;
+      const totalPages =
+        Number(limit) > 0 ? Math.ceil(total / Number(limit)) : 1;
       const responseType = total > 500 ? 'json' : 'local';
 
       if (!data.length) {
@@ -388,6 +396,9 @@ export class PengeluarandetailService {
         },
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error in findAll Pengeluaran Detail', error);
       throw new Error(error);
     }

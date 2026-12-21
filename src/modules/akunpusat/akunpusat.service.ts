@@ -4,6 +4,7 @@ import {
   InternalServerErrorException,
   HttpException,
 } from '@nestjs/common';
+import { escapeLike } from 'src/utils/utils.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import {
   withUuidV7,
@@ -12,7 +13,7 @@ import {
   getFetchedPages,
   splitDataByPages,
   UtilsService,
- } from 'src/utils/utils.service';
+} from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -268,7 +269,11 @@ export class AkunpusatService {
           const searchableFields = ['coa', 'keterangancoa'];
           query.where((builder) => {
             searchableFields.forEach((field) =>
-              builder.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`),
+              builder.orWhere(
+                `u.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              ),
             );
           });
         }
@@ -278,18 +283,34 @@ export class AkunpusatService {
           if (excludedFields.includes(key) || !value) return;
           const sanitizedValue = String(value);
           if (key === 'created_at' || key === 'updated_at') {
-            query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-              key,
-              `%${sanitizedValue}%`,
-            ]);
+            query.andWhereRaw(
+              "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+              [key, `%${escapeLike(sanitizedValue)}%`],
+            );
           } else if (key === 'type_nama') {
-            query.andWhere(`t.nama`, 'ilike', `%${sanitizedValue}%`);
+            query.andWhere(
+              `t.nama`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'statusaktif_nama') {
-            query.andWhere(`p.text`, 'ilike', `%${sanitizedValue}%`);
+            query.andWhere(
+              `p.text`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'cabang_nama') {
-            query.andWhere(`c.nama`, 'ilike', `%${sanitizedValue}%`);
+            query.andWhere(
+              `c.nama`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else {
-            query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+            query.andWhere(
+              `u.${key}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
 

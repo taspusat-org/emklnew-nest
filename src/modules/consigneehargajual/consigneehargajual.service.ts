@@ -6,7 +6,7 @@ import {
 import { CreateConsigneehargajualDto } from './dto/create-consigneehargajual.dto';
 import { UpdateConsigneehargajualDto } from './dto/update-consigneehargajual.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 
 @Injectable()
@@ -158,11 +158,7 @@ export class ConsigneehargajualService {
         };
       }
       const query = trx
-        .from(
-          trx.raw(
-            `${this.tableName} as consigneehargajual`,
-          ),
-        )
+        .from(trx.raw(`${this.tableName} as consigneehargajual`))
         .select(
           'consigneehargajual.id',
           'consigneehargajual.consignee_id',
@@ -197,15 +193,15 @@ export class ConsigneehargajualService {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw(
                 "TO_CHAR(consigneehargajual.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-                [field, `%${sanitized}%`],
+                [field, `%${escapeLike(sanitized)}%`],
               );
             } else if (field === 'container_nama') {
-              qb.orWhere('p1.nama', 'ilike', `%${sanitized}%`);
+              qb.orWhere('p1.nama', 'ilike', `%${escapeLike(sanitized)}%`);
             } else {
               qb.orWhere(
                 `consigneehargajual.${field}`,
                 'ilike',
-                `%${sanitized}%`,
+                `%${escapeLike(sanitized)}%`,
               );
             }
           });
@@ -219,15 +215,19 @@ export class ConsigneehargajualService {
             if (key === 'created_at' || key === 'updated_at') {
               query.andWhereRaw(
                 "TO_CHAR(consigneehargajual.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-                [key, `%${sanitizedValue}%`],
+                [key, `%${escapeLike(sanitizedValue)}%`],
               );
             } else if (key === 'container_nama') {
-              query.andWhere('p1.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p1.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
               query.andWhere(
                 `consigneehargajual.${key}`,
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             }
           }
@@ -264,11 +264,14 @@ export class ConsigneehargajualService {
       }
       const deletedData: any = [];
       for (const item of dataDetail) {
+        // Daftar id-nya datang dari form; baris yang sudah hilang duluan
+        // (kirim ganda) tidak boleh bikin 404 di tengah penghapusan massal.
         const deletedDataItem = await this.utilsService.lockAndDestroy(
           item.id,
           this.tableName,
           'id',
           trx,
+          { bolehTidakAda: true },
         );
         deletedData.push(deletedDataItem);
       }

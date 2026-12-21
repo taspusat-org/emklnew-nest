@@ -16,6 +16,7 @@ import {
   calculateItemIndex,
   getFetchedPages,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { GlobalService } from '../global/global.service';
 import { RedisService } from 'src/common/redis/redis.service';
@@ -81,12 +82,12 @@ export class LabaRugiKalkulasiService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(vlrk.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
             query.orWhereRaw(`CAST(vlrk.?? AS TEXT) ILIKE ?`, [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           }
         });
@@ -101,7 +102,7 @@ export class LabaRugiKalkulasiService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw(`CAST(vlrk.?? AS TEXT) ILIKE ?`, [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`vlrk.statusaktif_${key}`, '=', sanitizedValue);
@@ -119,7 +120,7 @@ export class LabaRugiKalkulasiService {
         qb.andWhere(
           `CAST(vlrk.${key} AS TEXT)`,
           'ilike',
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         );
       }
     });

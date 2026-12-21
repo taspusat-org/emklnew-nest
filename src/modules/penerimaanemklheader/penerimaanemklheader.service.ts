@@ -13,6 +13,7 @@ import {
   withUuidV7,
   formatDateToSQL,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { tandatanya } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -334,10 +335,10 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           const fmt = kolomTanggal(field);
           if (fmt) {
             inner.orWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else {
-            inner.orWhere(col, 'ilike', `%${sanitized}%`);
+            inner.orWhere(col, 'ilike', `%${escapeLike(sanitized)}%`);
           }
         });
       });
@@ -353,9 +354,11 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       const value = String(rawValue);
       const fmt = kolomTanggal(key);
       if (fmt) {
-        qb.andWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [`%${value}%`]);
+        qb.andWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [
+          `%${escapeLike(value)}%`,
+        ]);
       } else {
-        qb.andWhere(col, 'ilike', `%${value}%`);
+        qb.andWhere(col, 'ilike', `%${escapeLike(value)}%`);
       }
     });
   }

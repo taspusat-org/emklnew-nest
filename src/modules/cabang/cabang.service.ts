@@ -12,6 +12,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { dbMssql } from 'src/common/utils/db';
@@ -77,12 +78,20 @@ export class CabangService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else if (field === 'statusaktif') {
-            query.orWhere('par.text', 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              'par.text',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else {
-            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `jo.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -97,12 +106,12 @@ export class CabangService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'statusaktif') {
         qb.andWhere('jo.statusaktif', sanitizedValue);
       } else {
-        qb.andWhere(`jo.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`jo.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -228,7 +237,9 @@ export class CabangService {
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
           sort: {
             sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
+            sortDirection: String(sortDirection).toLowerCase() as
+              | 'asc'
+              | 'desc',
           },
           isLookUp: false,
           useCustomOffset: true,
@@ -492,7 +503,9 @@ export class CabangService {
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
           sort: {
             sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
+            sortDirection: String(sortDirection).toLowerCase() as
+              | 'asc'
+              | 'desc',
           },
           isLookUp: false,
           useCustomOffset: true,

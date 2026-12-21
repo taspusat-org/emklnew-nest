@@ -96,6 +96,7 @@ export class JenisprosesfeeController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@JENIS-PROSES-FEE
   @UsePipes(new ZodValidationPipe(FindAllSchema))
@@ -140,6 +141,7 @@ export class JenisprosesfeeController {
     @Body(
       new InjectMethodPipe('update'),
       new ZodValidationPipe(UpdateJenisProsesFeeSchema),
+      KeyboardOnlyValidationPipe,
     )
     data: UpdateJenisProsesFeeDto,
     @Req() req,

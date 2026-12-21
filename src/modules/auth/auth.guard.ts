@@ -7,9 +7,6 @@ export class AuthGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest();
-    console.log(
-      `${new Date().toISOString()} AuthGuard ENTER ${request.method} ${request.url}`,
-    );
     const authHeader = request.headers['authorization'];
 
     if (!authHeader) {
@@ -24,9 +21,6 @@ export class AuthGuard implements CanActivate {
     try {
       const payload = await this.jwtService.verifyAsync(token);
       request.user = payload;
-      console.log(
-        `${new Date().toISOString()} AuthGuard EXIT  ${request.method} ${request.url}`,
-      );
       return true;
     } catch (error) {
       return false;

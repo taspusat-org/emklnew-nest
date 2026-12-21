@@ -12,6 +12,7 @@ import {
   UtilsService,
   calculateItemIndex,
   getFetchedPages,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RunningNumberService } from 'src/modules/running-number/running-number.service';
 import {
@@ -141,19 +142,27 @@ export class PanjarheaderService {
         searchFields.forEach((field) => {
           if (field === 'tglbukti') {
             inner.orWhereRaw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') ilike ?", [
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else if (field === 'created_at' || field === 'updated_at') {
             inner.orWhereRaw(
               `TO_CHAR(u.${field}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`,
-              [`%${sanitized}%`],
+              [`%${escapeLike(sanitized)}%`],
             );
           } else if (field === 'jenisorder_text') {
-            inner.orWhere('u.jenisorder_nama', 'ilike', `%${sanitized}%`);
+            inner.orWhere(
+              'u.jenisorder_nama',
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           } else if (field === 'biayaemkl_text') {
-            inner.orWhere('u.biayaemkl_nama', 'ilike', `%${sanitized}%`);
+            inner.orWhere(
+              'u.biayaemkl_nama',
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           } else {
-            inner.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+            inner.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           }
         });
       });
@@ -167,18 +176,18 @@ export class PanjarheaderService {
       const value = String(rawValue);
       if (key === 'tglbukti') {
         qb.andWhereRaw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') ilike ?", [
-          `%${value}%`,
+          `%${escapeLike(value)}%`,
         ]);
       } else if (key === 'created_at' || key === 'updated_at') {
         qb.andWhereRaw(`TO_CHAR(u.${key}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`, [
-          `%${value}%`,
+          `%${escapeLike(value)}%`,
         ]);
       } else if (key === 'jenisorder_text') {
-        qb.andWhere('u.jenisorder_nama', 'ilike', `%${value}%`);
+        qb.andWhere('u.jenisorder_nama', 'ilike', `%${escapeLike(value)}%`);
       } else if (key === 'biayaemkl_text') {
-        qb.andWhere('u.biayaemkl_nama', 'ilike', `%${value}%`);
+        qb.andWhere('u.biayaemkl_nama', 'ilike', `%${escapeLike(value)}%`);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${value}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
       }
     });
   }

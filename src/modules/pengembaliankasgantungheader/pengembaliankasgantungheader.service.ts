@@ -17,6 +17,7 @@ import {
   calculateItemIndex,
   getFetchedPages,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { numberToTerbilang } from 'src/utils/terbilang';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -142,10 +143,10 @@ export class PengembaliankasgantungheaderService {
           if (this.dateFields.includes(field)) {
             query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+            query.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           }
         });
       });
@@ -160,10 +161,10 @@ export class PengembaliankasgantungheaderService {
       if (this.dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }

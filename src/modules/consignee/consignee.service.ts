@@ -6,7 +6,11 @@ import {
 } from '@nestjs/common';
 import { CreateConsigneeDto } from './dto/create-consignee.dto';
 import { UpdateConsigneeDto } from './dto/update-consignee.dto';
-import { withUuidV7, formatDateToSQL  } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  formatDateToSQL,
+} from 'src/utils/utils.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -217,7 +221,11 @@ export class ConsigneeService {
           const sanitized = String(search).trim();
           qb.where((sub: any) => {
             searchFields.forEach((field) => {
-              sub.orWhere(`consignee.${field}`, 'ilike', `%${sanitized}%`);
+              sub.orWhere(
+                `consignee.${field}`,
+                'ilike',
+                `%${escapeLike(sanitized)}%`,
+              );
             });
           });
         }
@@ -228,14 +236,26 @@ export class ConsigneeService {
               if (key === 'created_at' || key === 'updated_at') {
                 qb.andWhereRaw(
                   "TO_CHAR(consignee.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-                  [key, `%${sanitizedValue}%`],
+                  [key, `%${escapeLike(sanitizedValue)}%`],
                 );
               } else if (key === 'shipper_nama') {
-                qb.andWhere('s.nama', 'ilike', `%${sanitizedValue}%`);
+                qb.andWhere(
+                  's.nama',
+                  'ilike',
+                  `%${escapeLike(sanitizedValue)}%`,
+                );
               } else if (key === 'tujuankapal_nama') {
-                qb.andWhere('tk.nama', 'ilike', `%${sanitizedValue}%`);
+                qb.andWhere(
+                  'tk.nama',
+                  'ilike',
+                  `%${escapeLike(sanitizedValue)}%`,
+                );
               } else {
-                qb.andWhere(`consignee.${key}`, 'ilike', `%${sanitizedValue}%`);
+                qb.andWhere(
+                  `consignee.${key}`,
+                  'ilike',
+                  `%${escapeLike(sanitizedValue)}%`,
+                );
               }
             }
           }

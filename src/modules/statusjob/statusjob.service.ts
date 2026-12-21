@@ -12,7 +12,12 @@ import { RedisService } from 'src/common/redis/redis.service';
 import { UpdateStatusjobDto } from './dto/update-statusjob.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { withUuidV7, UtilsService, formatDateToSQL  } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  UtilsService,
+  formatDateToSQL,
+} from 'src/utils/utils.service';
 import { LocksService } from '../locks/locks.service';
 
 @Injectable()
@@ -76,7 +81,9 @@ export class StatusjobService {
             }
           });
 
-          result = await trx(this.tableName).insert(await withUuidV7(trx, payload)).returning('*');
+          result = await trx(this.tableName)
+            .insert(await withUuidV7(trx, payload))
+            .returning('*');
 
           await this.logTrailService.create(
             {
@@ -103,7 +110,9 @@ export class StatusjobService {
           created_at: this.utilsService.getTime(),
         };
 
-        result = await trx(this.tableName).insert(await withUuidV7(trx, payload)).returning('*');
+        result = await trx(this.tableName)
+          .insert(await withUuidV7(trx, payload))
+          .returning('*');
 
         await this.logTrailService.create(
           {
@@ -234,7 +243,7 @@ export class StatusjobService {
         const sanitizedValue = String(search);
         query.where((builder) => {
           builder.orWhereRaw("TO_CHAR(u.tglstatus, 'DD-MM-YYYY') ILIKE ?", [
-            `%${sanitizedValue}%`,
+            `%${escapeLike(sanitizedValue)}%`,
           ]);
         });
       }
@@ -256,10 +265,14 @@ export class StatusjobService {
             if (key === 'tglstatus') {
               query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY') ILIKE ?", [
                 key,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -271,7 +284,7 @@ export class StatusjobService {
       //     query.where((builder) => {
       //       builder
       //         .orWhereRaw("TO_CHAR(u.tglstatus, 'DD-MM-YYYY') ILIKE ?", [
-      //           `%${sanitizedValue}%`,
+      //           `%${escapeLike(sanitizedValue)}%`,
       //         ])
       //     });
 
@@ -283,7 +296,7 @@ export class StatusjobService {
       //     //   console.log('searchFields', searchFields);
 
       //     //   searchFields.forEach((field) => {
-      //     //     qb.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+      //     //     qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
       //     //   });
       //     // });
 
@@ -303,10 +316,10 @@ export class StatusjobService {
       //         ) {
       //           query.andWhereRaw(
       //             "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-      //             [key, `%${sanitizedValue}%`],
+      //             [key, `%${escapeLike(sanitizedValue)}%`],
       //           );
       //         } else {
-      //           query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+      //           query.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       //         }
       //       }
       //     }
@@ -417,8 +430,12 @@ export class StatusjobService {
           'u.jenisorder_id as jenisorderan_id',
           'u.keterangan',
           'u.modifiedby',
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'c.nobukti as job_nama',
           trx.raw("TO_CHAR(d.tglbukti, 'DD-MM-YYYY') as tglorder"),
           'c.nocontainer as nocontainer',
@@ -459,16 +476,24 @@ export class StatusjobService {
         const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('c.nobukti', 'ilike', `%${sanitizedValue}%`)
+            .orWhere('c.nobukti', 'ilike', `%${escapeLike(sanitizedValue)}%`)
             .orWhereRaw("TO_CHAR(d.tglbukti, 'DD-MM-YYYY') ILIKE ?", [
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ])
-            .orWhere('c.nocontainer', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('c.noseal', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('e.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('c.nosp', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('f.keterangan', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.keterangan', 'ilike', `%${sanitizedValue}%`);
+            .orWhere(
+              'c.nocontainer',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere('c.noseal', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('e.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('c.nosp', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('f.keterangan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere(
+              'u.keterangan',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
         });
       }
 
@@ -483,24 +508,56 @@ export class StatusjobService {
           if (value) {
             if (key === 'tglorder') {
               query.andWhereRaw("TO_CHAR(d.tglbukti, 'DD-MM-YYYY') ILIKE ?", [
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (key === 'job_text') {
-              query.andWhere('c.nobukti', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'c.nobukti',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'nocontainer') {
-              query.andWhere('c.nocontainer', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'c.nocontainer',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'noseal') {
-              query.andWhere('c.noseal', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'c.noseal',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'shipper_text') {
-              query.andWhere('e.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'e.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'nosp') {
-              query.andWhere('c.nosp', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'c.nosp',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'lokasistuffing_text') {
-              query.andWhere('f.keterangan', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'f.keterangan',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'keterangan') {
-              query.andWhere('u.keterangan', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'u.keterangan',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

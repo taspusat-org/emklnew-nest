@@ -1,4 +1,5 @@
 import * as fs from 'fs';
+import { escapeLike } from 'src/utils/utils.service';
 import * as path from 'path';
 import { Column, Workbook } from 'exceljs';
 import { LocksService } from '../locks/locks.service';
@@ -11,7 +12,7 @@ import {
   formatDateToSQL,
   tandatanya,
   UtilsService,
- } from 'src/utils/utils.service';
+} from 'src/utils/utils.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import {
   Inject,
@@ -293,8 +294,12 @@ export class BiayaHeaderService {
           'u.dibayarke',
           'u.biayaextra_nobukti',
           'u.modifiedby',
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'tempUrl.link',
           'biayaextraheader.id as biayaextra_id',
           'jenisorderan.nama as jenisorder_nama',
@@ -307,7 +312,11 @@ export class BiayaHeaderService {
           'u.biayaextra_nobukti',
           'biayaextraheader.nobukti',
         )
-        .leftJoin('jenisorder as jenisorderan', 'u.jenisorder_id', 'jenisorderan.id')
+        .leftJoin(
+          'jenisorder as jenisorderan',
+          'u.jenisorder_id',
+          'jenisorderan.id',
+        )
         .leftJoin('biayaemkl', 'u.biayaemkl_id', 'biayaemkl.id')
         .leftJoin('relasi', 'u.relasi_id', 'relasi.id')
         .where('u.jenisorder_id', filtersJenisOrderan);
@@ -328,26 +337,34 @@ export class BiayaHeaderService {
       );
 
       if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
+        const sanitized = String(search).trim();
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (field === 'jenisorder_text') {
-              qb.orWhere(`jenisorderan.nama`, 'like', `%${sanitized}%`);
+              qb.orWhere(
+                `jenisorderan.nama`,
+                'ilike',
+                `%${escapeLike(sanitized)}%`,
+              );
             } else if (field === 'biayaemkl_text') {
-              qb.orWhere(`biayaemkl.nama`, 'like', `%${sanitized}%`);
+              qb.orWhere(
+                `biayaemkl.nama`,
+                'ilike',
+                `%${escapeLike(sanitized)}%`,
+              );
             } else if (field === 'relasi_text') {
-              qb.orWhere(`relasi.nama`, 'like', `%${sanitized}%`);
+              qb.orWhere(`relasi.nama`, 'ilike', `%${escapeLike(sanitized)}%`);
             } else if (field === 'tglbukti') {
               qb.orWhereRaw(`TO_CHAR(u.${field}, 'DD-MM-YYYY') LIKE ?`, [
-                `%${sanitized}%`,
+                `%${escapeLike(sanitized)}%`,
               ]);
             } else if (field === 'created_at' || field === 'updated_at') {
               qb.orWhereRaw(
                 `TO_CHAR(u.${field}, 'DD-MM-YYYY HH24:MI:SS') LIKE ?`,
-                [`%${sanitized}%`],
+                [`%${escapeLike(sanitized)}%`],
               );
             } else {
-              qb.orWhere(`u.${field}`, 'like', `%${sanitized}%`);
+              qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
             }
           });
         });
@@ -357,29 +374,41 @@ export class BiayaHeaderService {
         Object.entries(filters)
           .filter(([key, value]) => !excludeSearchKeys.includes(key) && value)
           .forEach(([key, value]) => {
-            const sanitizedValue = String(value).replace(/\[/g, '[[]');
+            const sanitizedValue = String(value);
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else if (key === 'tglbukti') {
               query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY') LIKE ?", [
                 key,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (key === 'jenisorder_text') {
               query.andWhere(
                 `jenisorderan.nama`,
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'biayaemkl_text') {
-              query.andWhere(`biayaemkl.nama`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `biayaemkl.nama`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'relasi_text') {
-              query.andWhere(`relasi.nama`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `relasi.nama`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
       }
@@ -519,7 +548,11 @@ export class BiayaHeaderService {
           'detail.biayaextra_nobukti as detail_biayaextra_nobukti',
           'json.biayaextra_nobuktijson',
         ])
-        .leftJoin('jenisorder as jenisorderan', 'u.jenisorder_id', 'jenisorderan.id')
+        .leftJoin(
+          'jenisorder as jenisorderan',
+          'u.jenisorder_id',
+          'jenisorderan.id',
+        )
         .leftJoin('biayaemkl', 'u.biayaemkl_id', 'biayaemkl.id')
         .leftJoin('relasi', 'u.relasi_id', 'relasi.id')
         .leftJoin(`${detailTableName} as detail`, 'u.id', 'detail.biaya_id')

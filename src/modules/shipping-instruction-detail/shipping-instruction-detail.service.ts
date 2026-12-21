@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { CreateShippingInstructionDetailDto } from './dto/create-shipping-instruction-detail.dto';
 import { UpdateShippingInstructionDetailDto } from './dto/update-shipping-instruction-detail.dto';
-import { withUuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { ShippingInstructionDetailRincianService } from '../shipping-instruction-detail-rincian/shipping-instruction-detail-rincian.service';
@@ -402,7 +402,11 @@ export class ShippingInstructionDetailService {
       const sanitized = String(search).trim();
       qb.where((inner: any) => {
         searchFields.forEach((field) => {
-          inner.orWhere(this.columnFor(field), 'ilike', `%${sanitized}%`);
+          inner.orWhere(
+            this.columnFor(field),
+            'ilike',
+            `%${escapeLike(sanitized)}%`,
+          );
         });
       });
     }
@@ -415,7 +419,11 @@ export class ShippingInstructionDetailService {
       if (key === 'statuspisahbl_text') {
         qb.andWhere('p.statuspisahbl', '=', sanitizedValue);
       } else {
-        qb.andWhere(this.columnFor(key), 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(
+          this.columnFor(key),
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       }
     });
   }

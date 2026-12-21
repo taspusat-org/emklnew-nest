@@ -6,7 +6,7 @@ import {
   HttpException,
 } from '@nestjs/common';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { withUuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 
 @Injectable()
@@ -206,17 +206,21 @@ export class PanjarmuatandetailService {
           if (['created_at', 'updated_at'].includes(field)) {
             query.orWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (field === 'estimasi' || field === 'nominal') {
             // Bertipe numeric: wajib cast ke text dulu. `ilike` langsung ke
             // kolom numeric bikin "operator does not exist: numeric ~~ unknown".
             query.orWhereRaw('p.??::text like ?', [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else {
-            query.orWhere(`p.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `p.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -232,15 +236,18 @@ export class PanjarmuatandetailService {
         case 'updated_at':
           qb.andWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
             key,
-            `%${sanitizedValue}%`,
+            `%${escapeLike(sanitizedValue)}%`,
           ]);
           break;
         case 'estimasi':
         case 'nominal':
-          qb.andWhereRaw('p.??::text like ?', [key, `%${sanitizedValue}%`]);
+          qb.andWhereRaw('p.??::text like ?', [
+            key,
+            `%${escapeLike(sanitizedValue)}%`,
+          ]);
           break;
         default:
-          qb.andWhere(`p.${key}`, 'ilike', `%${sanitizedValue}%`);
+          qb.andWhere(`p.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     }
   }

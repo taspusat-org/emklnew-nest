@@ -1,8 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { CreatePengeluaranemkldetailDto } from './dto/create-pengeluaranemkldetail.dto';
 import { UpdatePengeluaranemkldetailDto } from './dto/update-pengeluaranemkldetail.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 
 @Injectable()
@@ -232,8 +232,12 @@ export class PengeluaranemkldetailService {
           'p.pengeluaranemkl_nobukti',
           'p.info',
           'p.modifiedby',
-          trx.raw("TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'p.noseal',
         )
         .orderBy('p.created_at', 'desc');
@@ -245,26 +249,30 @@ export class PengeluaranemkldetailService {
         (k) => !excludeSearchKeys.includes(k) && filters![k],
       );
       if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
+        const sanitized = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
-            qb.orWhere(`p.${field}`, 'like', `%${sanitized}%`);
+            qb.orWhere(`p.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           });
         });
       }
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
 
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else {
-              query.andWhere(`p.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `p.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -277,6 +285,9 @@ export class PengeluaranemkldetailService {
         data: result,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error in findAll Pengeluaran EMKL Detail', error);
       throw new Error(error);
     }

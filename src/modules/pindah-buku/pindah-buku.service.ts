@@ -16,6 +16,7 @@ import {
   calculateItemIndex,
   getFetchedPages,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { GlobalService } from '../global/global.service';
 import { RedisService } from 'src/common/redis/redis.service';
@@ -279,15 +280,15 @@ export class PindahBukuService {
           ) {
             query.orWhereRaw(
               `TO_CHAR(u.??, '${this.dateFormat(field)}') ILIKE ?`,
-              [field, `%${sanitized}%`],
+              [field, `%${escapeLike(sanitized)}%`],
             );
           } else if (this.numericFields.includes(field)) {
             query.orWhereRaw('CAST(u.?? AS TEXT) ILIKE ?', [
               field,
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+            query.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           }
         });
       });
@@ -302,15 +303,15 @@ export class PindahBukuService {
       if (this.dateFields.includes(key) || this.dateTimeFields.includes(key)) {
         qb.andWhereRaw(`TO_CHAR(u.??, '${this.dateFormat(key)}') ILIKE ?`, [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (this.numericFields.includes(key)) {
         qb.andWhereRaw('CAST(u.?? AS TEXT) ILIKE ?', [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }

@@ -1,6 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { UpdatePengembaliankasgantungdetailDto } from './dto/update-pengembaliankasgantungdetail.dto';
-import { withUuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -219,7 +219,7 @@ export class PengembaliankasgantungdetailService {
     );
 
     if (search && searchFields.length > 0) {
-      const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+      const sanitizedValue = String(search).trim();
 
       qb.where((query: any) => {
         searchFields.forEach((field) => {
@@ -228,17 +228,21 @@ export class PengembaliankasgantungdetailService {
           ) {
             query.orWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (field === 'nominal') {
             // Bertipe numeric: wajib cast ke text dulu. `like` langsung ke
             // kolom numeric bikin "operator does not exist: numeric ~~ unknown".
             query.orWhereRaw('p.??::text like ?', [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else {
-            query.orWhere(`p.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `p.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -248,21 +252,24 @@ export class PengembaliankasgantungdetailService {
       if (excludeSearchKeys.includes(key)) continue;
       if (value === null || value === undefined || value === '') continue;
 
-      const sanitizedValue = String(value).replace(/\[/g, '[[]');
+      const sanitizedValue = String(value);
       switch (key) {
         case 'created_at':
         case 'updated_at':
         case 'kasgantung_tglbukti':
           qb.andWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
             key,
-            `%${sanitizedValue}%`,
+            `%${escapeLike(sanitizedValue)}%`,
           ]);
           break;
         case 'nominal':
-          qb.andWhereRaw('p.??::text like ?', [key, `%${sanitizedValue}%`]);
+          qb.andWhereRaw('p.??::text like ?', [
+            key,
+            `%${escapeLike(sanitizedValue)}%`,
+          ]);
           break;
         default:
-          qb.andWhere(`p.${key}`, 'ilike', `%${sanitizedValue}%`);
+          qb.andWhere(`p.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     }
   }
@@ -392,6 +399,9 @@ export class PengembaliankasgantungdetailService {
         },
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error in findAll Pengembalian Kas Gantung Detail', error);
       throw new Error(error);
     }

@@ -33,10 +33,7 @@ import * as fs from 'fs';
 import { ExportJobService } from 'src/common/report/export-job.service';
 import { ReportJobService } from 'src/common/report/report-job.service';
 import { ExportDivisiDto, ExportDivisiSchema } from './dto/export-divisi.dto';
-import {
-  ReportDivisiDto,
-  ReportDivisiSchema,
-} from './dto/report-divisi.dto';
+import { ReportDivisiDto, ReportDivisiSchema } from './dto/report-divisi.dto';
 @Controller('divisi')
 export class DivisiController {
   constructor(
@@ -78,6 +75,7 @@ export class DivisiController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@DIVISI
   @UsePipes(new ZodValidationPipe(FindAllSchema))
@@ -114,17 +112,11 @@ export class DivisiController {
   //@DIVISI
   async update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateDivisiSchema))
+    @Body(new ZodValidationPipe(UpdateDivisiSchema), KeyboardOnlyValidationPipe)
     data: UpdateDivisiDto,
     @Req() req,
   ) {
-    console.log(
-      `${new Date().toISOString()} [ctrl id=${id}] before dbMssql.transaction()`,
-    );
     const trx = await dbMssql.transaction();
-    console.log(
-      `${new Date().toISOString()} [ctrl id=${id}] after  dbMssql.transaction()`,
-    );
     try {
       data.modifiedby = req.user?.user?.username || 'unknown';
 

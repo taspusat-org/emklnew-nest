@@ -7,7 +7,7 @@ import {
 import { CreateRoleDto } from './dto/create-role.dto';
 import { UpdateRoleDto } from './dto/update-role.dto';
 import { dbMssql } from 'src/common/utils/db';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -75,14 +75,14 @@ export class RoleService {
         for (const [key, value] of Object.entries(filters)) {
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${value}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(value)}%`],
+              );
             } else if (key === 'text' || key === 'memo') {
               query.andWhere(`p.${key}`, '=', value);
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${value}%`);
+              query.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
             }
           }
         }
@@ -94,10 +94,10 @@ export class RoleService {
         query.where((builder) => {
           builder
 
-            .orWhere('u.rolename', 'like', `%${search}%`)
+            .orWhere('u.rolename', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.memo', 'like', `%${search}%`)
-            .orWhere('p.text', 'like', `%${search}%`);
+            .orWhere('p.memo', 'ilike', `%${escapeLike(search)}%`)
+            .orWhere('p.text', 'ilike', `%${escapeLike(search)}%`);
         });
       }
 
@@ -229,10 +229,10 @@ export class RoleService {
         query.where((builder) => {
           builder
 
-            .orWhere('u.rolename', 'like', `%${search}%`)
+            .orWhere('u.rolename', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.memo', 'like', `%${search}%`)
-            .orWhere('p.text', 'like', `%${search}%`);
+            .orWhere('p.memo', 'ilike', `%${escapeLike(search)}%`)
+            .orWhere('p.text', 'ilike', `%${escapeLike(search)}%`);
         });
       }
 
@@ -240,14 +240,14 @@ export class RoleService {
         for (const [key, value] of Object.entries(filters)) {
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${value}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(value)}%`],
+              );
             } else if (key === 'text' || key === 'memo') {
               query.andWhere(`p.${key}`, '=', value);
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${value}%`);
+              query.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
             }
           }
         }
@@ -348,14 +348,14 @@ export class RoleService {
         for (const [key, value] of Object.entries(filters)) {
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${value}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(value)}%`],
+              );
             } else if (key === 'text' || key === 'memo') {
               query.andWhere(`p.${key}`, '=', value);
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${value}%`);
+              query.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
             }
           }
         }
@@ -367,10 +367,10 @@ export class RoleService {
         query.where((builder) => {
           builder
 
-            .orWhere('u.rolename', 'like', `%${search}%`)
+            .orWhere('u.rolename', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.memo', 'like', `%${search}%`)
-            .orWhere('p.text', 'like', `%${search}%`);
+            .orWhere('p.memo', 'ilike', `%${escapeLike(search)}%`)
+            .orWhere('p.text', 'ilike', `%${escapeLike(search)}%`);
         });
       }
       const allItems = await query;

@@ -44,7 +44,45 @@ import { RedisController } from './redis.controller';
           }
         });
 
-        return redis;
+        // 76 service meng-inject 'REDIS_CLIENT' dan MENGETIKNYA sebagai
+        // RedisService, padahal isinya ioredis mentah: hanya RedisService yang
+        // menelan error, sedangkan di sini `set()` MELEMPAR saat Redis mati
+        // (enableOfflineQueue: false di atas) — dan karena dipanggil di dalam
+        // transaksi create/update, SIMPAN yang sudah berhasil ikut di-rollback.
+        // Niat konfigurasi di atas ("callers fall back to the DB") dipenuhi di
+        // SINI, satu tempat, bukan 76 try/catch yang harus diingat satu-satu.
+        const perintahCache: Record<string, unknown> = {
+          get: null,
+          set: null,
+          setex: null,
+          del: 0,
+          exists: 0,
+          expire: 0,
+          mget: [],
+          keys: [],
+        };
+
+        return new Proxy(redis, {
+          get(target, prop, receiver) {
+            const asli = Reflect.get(target, prop, receiver);
+            if (typeof asli !== 'function') return asli;
+            if (typeof prop !== 'string' || !(prop in perintahCache)) {
+              return asli.bind(target);
+            }
+            return async (...args: unknown[]) => {
+              try {
+                return await (
+                  asli as (...a: unknown[]) => Promise<unknown>
+                ).apply(target, args);
+              } catch (error) {
+                console.warn(
+                  `[Redis] perintah ${prop} dilewati: ${(error as Error).message}`,
+                );
+                return perintahCache[prop];
+              }
+            };
+          },
+        });
       },
       inject: [ConfigService],
     },

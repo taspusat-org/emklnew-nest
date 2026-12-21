@@ -89,6 +89,7 @@ export class BlHeaderController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@BL-HEADER
   @UsePipes(new ZodValidationPipe(FindAllSchema))
@@ -117,7 +118,9 @@ export class BlHeaderController {
       page: page || 1,
       limit: limit === 0 || !limit ? undefined : limit,
       customOffset:
-        customOffset !== undefined && Number.isFinite(offsetAngka) && offsetAngka >= 0
+        customOffset !== undefined &&
+        Number.isFinite(offsetAngka) &&
+        offsetAngka >= 0
           ? offsetAngka
           : undefined,
     };

@@ -92,6 +92,7 @@ export class ShippingInstructionController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@SHIPPING-INSTRUCTION
   @UsePipes(new ZodValidationPipe(FindAllSchema))

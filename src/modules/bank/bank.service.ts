@@ -16,6 +16,7 @@ import {
   calculateItemIndex,
   toNumeric,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import { ExportSheetDefinition } from 'src/common/report/export-job.service';
@@ -41,19 +42,23 @@ export class BankService {
     filters: Record<string, any>,
     search?: string,
   ): void {
-    const excludeSearchKeys = ['statusaktif', 'text', 'memo', 'icon',
-        'statusbank',
-        'statusaktif',
-        'statusdefault',
-        'formatpenerimaan',
-        'formatpengeluaran',
-        'formatpenerimaangantung',
-        'formatpengeluarangantung',
-        'formatpencairan',
-        'formatrekappenerimaan',
-        'formatrekappengeluaran',
-        'coa',
-        'coagantung',
+    const excludeSearchKeys = [
+      'statusaktif',
+      'text',
+      'memo',
+      'icon',
+      'statusbank',
+      'statusaktif',
+      'statusdefault',
+      'formatpenerimaan',
+      'formatpengeluaran',
+      'formatpenerimaangantung',
+      'formatpengeluarangantung',
+      'formatpencairan',
+      'formatrekappenerimaan',
+      'formatrekappengeluaran',
+      'coa',
+      'coagantung',
     ];
 
     const searchFields = Object.keys(filters || {}).filter(
@@ -68,12 +73,12 @@ export class BankService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(vb.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
             query.orWhereRaw(`CAST(vb.?? AS TEXT) ILIKE ?`, [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           }
         });
@@ -88,12 +93,12 @@ export class BankService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(vb.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`vb.statusaktif_${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`vb.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`vb.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -247,119 +252,123 @@ export class BankService {
   }
 
   async findAll(
-      {
-        search,
-        filters,
-        pagination,
-        sort,
-        isLookUp,
-        useCustomOffset,
-      }: FindAllParams,
-      trx: Knex.Transaction,
-    ) {
-      try {
-        const { page = 1, limit = 0, customOffset } = pagination ?? {};
-  
-        const sortBy = sort?.sortBy || 'nama';
-        const sortDirection =
-          sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
-        const safeFilters = filters || {};
-  
-        const countResult = await trx(`${this.viewName} as vb`)
-          .count('vb.id as total')
-          .modify((qb) => this.applyFilters(qb, safeFilters, search))
-          .first();
-        const total = Number(countResult?.total ?? 0);
-  
-        if (isLookUp && total > 500) {
-          return {
-            data: [],
-            type: 'json',
-            total,
-            pagination: {
-              currentPage: 1,
-              totalPages: 0,
-              totalItems: total,
-              itemsPerPage: 0,
-            },
-          };
-        }
-  
-        // SELECT disesuaikan DENGAN SCHEMA BANK yang sebenarnya
-        const query = trx(`${this.viewName} as vb`).select([
-          'vb.id',
-          'vb.nama',
-          'vb.keterangan',
-          'vb.coa',
-          'vb.coagantung',
-          'vb.keterangancoa',
-          'vb.keterangancoagantung',
-          'vb.statusbank',
-          'vb.statusaktif',
-          'vb.statusdefault',
-          'vb.formatpenerimaan',
-          'vb.formatpengeluaran',
-          'vb.formatpenerimaangantung',
-          'vb.formatpengeluarangantung',
-          'vb.formatpencairan',
-          'vb.formatrekappenerimaan',
-          'vb.formatrekappengeluaran',
-          'vb.info',
-          'vb.modifiedby',
-          trx.raw("TO_CHAR(vb.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(vb.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-          'vb.memo',
-          'vb.text',
-          'vb.statusbank_text',
-          'vb.statusbank_memo',
-          'vb.statusdefault_text',
-          'vb.statusdefault_memo',
-          'vb.formatpenerimaantext',
-          'vb.formatpengeluarantext',
-          'vb.formatpenerimaangantungtext',
-          'vb.formatpengeluarangantungtext',
-          'vb.formatpencairantext',
-          'vb.formatrekappenerimaantext',
-          'vb.formatrekappengeluarantext',
-        ]);
-  
-        query.modify((qb) => this.applyFilters(qb, safeFilters, search));
-  
-        if (sortBy === 'statusaktif') {
-          query.orderBy('vb.text', sortDirection);
-        } else {
-          query.orderBy(`vb.${sortBy}`, sortDirection);
-        }
-  
-        const offset =
-          useCustomOffset === true && customOffset !== undefined
-            ? customOffset
-            : (page - 1) * limit;
-  
-        if (limit > 0) {
-          query.offset(offset).limit(limit);
-        }
-  
-        const data = await query;
-        const totalPages = Math.ceil(total / limit);
-        const responseType = total > 500 ? 'json' : 'local';
-  
+    {
+      search,
+      filters,
+      pagination,
+      sort,
+      isLookUp,
+      useCustomOffset,
+    }: FindAllParams,
+    trx: Knex.Transaction,
+  ) {
+    try {
+      const { page = 1, limit = 0, customOffset } = pagination ?? {};
+
+      const sortBy = sort?.sortBy || 'nama';
+      const sortDirection =
+        sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+      const safeFilters = filters || {};
+
+      const countResult = await trx(`${this.viewName} as vb`)
+        .count('vb.id as total')
+        .modify((qb) => this.applyFilters(qb, safeFilters, search))
+        .first();
+      const total = Number(countResult?.total ?? 0);
+
+      if (isLookUp && total > 500) {
         return {
-          data,
-          type: responseType,
+          data: [],
+          type: 'json',
           total,
           pagination: {
-            currentPage: Number(page),
-            totalPages,
+            currentPage: 1,
+            totalPages: 0,
             totalItems: total,
-            itemsPerPage: limit,
+            itemsPerPage: 0,
           },
         };
-      } catch (error) {
-        this.logger.error('Error fetching bank data', error?.stack);
-        throw new InternalServerErrorException('Failed to fetch bank data');
       }
+
+      // SELECT disesuaikan DENGAN SCHEMA BANK yang sebenarnya
+      const query = trx(`${this.viewName} as vb`).select([
+        'vb.id',
+        'vb.nama',
+        'vb.keterangan',
+        'vb.coa',
+        'vb.coagantung',
+        'vb.keterangancoa',
+        'vb.keterangancoagantung',
+        'vb.statusbank',
+        'vb.statusaktif',
+        'vb.statusdefault',
+        'vb.formatpenerimaan',
+        'vb.formatpengeluaran',
+        'vb.formatpenerimaangantung',
+        'vb.formatpengeluarangantung',
+        'vb.formatpencairan',
+        'vb.formatrekappenerimaan',
+        'vb.formatrekappengeluaran',
+        'vb.info',
+        'vb.modifiedby',
+        trx.raw(
+          "TO_CHAR(vb.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+        ),
+        trx.raw(
+          "TO_CHAR(vb.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+        ),
+        'vb.memo',
+        'vb.text',
+        'vb.statusbank_text',
+        'vb.statusbank_memo',
+        'vb.statusdefault_text',
+        'vb.statusdefault_memo',
+        'vb.formatpenerimaantext',
+        'vb.formatpengeluarantext',
+        'vb.formatpenerimaangantungtext',
+        'vb.formatpengeluarangantungtext',
+        'vb.formatpencairantext',
+        'vb.formatrekappenerimaantext',
+        'vb.formatrekappengeluarantext',
+      ]);
+
+      query.modify((qb) => this.applyFilters(qb, safeFilters, search));
+
+      if (sortBy === 'statusaktif') {
+        query.orderBy('vb.text', sortDirection);
+      } else {
+        query.orderBy(`vb.${sortBy}`, sortDirection);
+      }
+
+      const offset =
+        useCustomOffset === true && customOffset !== undefined
+          ? customOffset
+          : (page - 1) * limit;
+
+      if (limit > 0) {
+        query.offset(offset).limit(limit);
+      }
+
+      const data = await query;
+      const totalPages = Math.ceil(total / limit);
+      const responseType = total > 500 ? 'json' : 'local';
+
+      return {
+        data,
+        type: responseType,
+        total,
+        pagination: {
+          currentPage: Number(page),
+          totalPages,
+          totalItems: total,
+          itemsPerPage: limit,
+        },
+      };
+    } catch (error) {
+      this.logger.error('Error fetching bank data', error?.stack);
+      throw new InternalServerErrorException('Failed to fetch bank data');
     }
+  }
 
   async update(id: string, data: any, trx: any) {
     try {
@@ -606,9 +615,7 @@ export class BankService {
       'STATUS BANK',
       'STATUS AKTIF',
     ],
-    columnWidths: [
-      5, 25, 50, 10, 15, 15, 15
-    ],
+    columnWidths: [5, 25, 50, 10, 15, 15, 15],
     columnFormats: [
       null, // NO. — default sudah rata kanan
       null, // NAMA

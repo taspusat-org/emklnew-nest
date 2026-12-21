@@ -15,6 +15,7 @@ import {
   toNumeric,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -70,12 +71,12 @@ export class AsuransiService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(va.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
             query.orWhereRaw(`CAST(va.?? AS TEXT) ILIKE ?`, [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           }
         });
@@ -90,12 +91,12 @@ export class AsuransiService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(va.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`va.statusaktif_${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`va.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`va.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -141,7 +142,7 @@ export class AsuransiService {
     const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
     switch (sortBy) {
       case 'statusaktif':
-        return { col: 'text', dir: 'asc' }; 
+        return { col: 'text', dir: 'asc' };
       case 'statusbank':
         return { col: 'statusbank_text', dir };
       case 'statusdefault':

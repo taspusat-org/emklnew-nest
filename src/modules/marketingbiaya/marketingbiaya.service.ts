@@ -1,7 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { CreateMarketingbiayaDto } from './dto/create-marketingbiaya.dto';
 import { UpdateMarketingbiayaDto } from './dto/update-marketingbiaya.dto';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -155,6 +155,9 @@ export class MarketingbiayaService {
       );
       return updatedData || insertedData;
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error inserted marketing biaya in service: ${error.message}`,
       );
@@ -197,10 +200,10 @@ export class MarketingbiayaService {
         const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('u.nominal', 'ilike', `%${sanitizedValue}%`)
-            // .orWhere('p.text', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('q.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('r.nama', 'ilike', `%${sanitizedValue}%`);
+            .orWhere('u.nominal', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            // .orWhere('p.text', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('q.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('r.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
         });
       }
 
@@ -211,11 +214,23 @@ export class MarketingbiayaService {
             if (key === 'statusaktif_nama') {
               query.andWhere(`p.id`, '=', sanitizedValue);
             } else if (key === 'marketing_nama') {
-              query.andWhere('q.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'q.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'jenisbiayamarketing_nama') {
-              query.andWhere('r.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'r.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -255,6 +270,9 @@ export class MarketingbiayaService {
         data: result,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error to findAll Marketing Biaya', error, error.message);
       throw new Error(error);
     }

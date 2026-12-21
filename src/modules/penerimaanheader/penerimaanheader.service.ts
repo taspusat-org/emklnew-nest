@@ -14,6 +14,7 @@ import {
   calculateItemIndex,
   getFetchedPages,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { numberToTerbilang } from 'src/utils/terbilang';
 import { RedisService } from 'src/common/redis/redis.service';
@@ -126,16 +127,20 @@ export class PenerimaanheaderService implements OnModuleInit {
     );
 
     if (search && searchFields.length > 0) {
-      const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+      const sanitizedValue = String(search).trim();
       qb.where((query: any) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               `TO_CHAR(${alias}.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?`,
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
-            query.orWhere(`${alias}.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `${alias}.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -146,14 +151,18 @@ export class PenerimaanheaderService implements OnModuleInit {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const sanitizedValue = String(rawValue).replace(/\[/g, '[[]');
+      const sanitizedValue = String(rawValue);
       if (dateFields.includes(key)) {
         qb.andWhereRaw(
           `TO_CHAR(${alias}.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?`,
-          [key, `%${sanitizedValue}%`],
+          [key, `%${escapeLike(sanitizedValue)}%`],
         );
       } else {
-        qb.andWhere(`${alias}.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(
+          `${alias}.${key}`,
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       }
     });
   }

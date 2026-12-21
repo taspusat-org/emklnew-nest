@@ -23,6 +23,7 @@ import {
   formatIndonesianNegative,
   calculateItemIndex,
   getFetchedPages,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { numberToTerbilang } from 'src/utils/terbilang';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -123,17 +124,21 @@ export class PengeluaranheaderService implements OnModuleInit {
 
     // Search: OR across all searchable fields
     if (search && searchFields.length > 0) {
-      const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+      const sanitizedValue = String(search).trim();
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
             // ✅ pakai query, bukan qb
             query.orWhereRaw(`${formatExpr(field)} LIKE ?`, [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else {
-            query.orWhere(`${prefix}${field}`, 'like', `%${sanitizedValue}%`);
+            query.orWhere(
+              `${prefix}${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -145,15 +150,19 @@ export class PengeluaranheaderService implements OnModuleInit {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const sanitizedValue = String(rawValue).replace(/\[/g, '[[]');
+      const sanitizedValue = String(rawValue);
       if (dateFields.includes(key)) {
         qb.andWhereRaw(`${formatExpr(key)} LIKE ?`, [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
         // ✅ prefix  agar konsisten dengan alias view
-        qb.andWhere(`${prefix}${key}`, 'like', `%${sanitizedValue}%`);
+        qb.andWhere(
+          `${prefix}${key}`,
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       }
     });
   }

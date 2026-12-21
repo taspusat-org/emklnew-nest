@@ -1,4 +1,4 @@
-export class CreateBlHeaderDto { }
+export class CreateBlHeaderDto {}
 import { z } from 'zod';
 import { isRecordExist } from 'src/utils/utils.service';
 
@@ -50,13 +50,17 @@ const baseDetailsFields = z.object({
 
   bl_id: z.string().nullable().optional(),
 
+  // .trim() WAJIB sebelum .min(1): .nonempty() saja meloloskan nilai berisi
+  // spasi, dan header-nya terlanjur tersimpan sebelum detail ditolak.
   bl_nobukti: z
     .string({ message: 'NOMOR BL WAJIB DIISI' })
-    .nonempty({ message: 'NOMOR BL WAJIB DIISI' }),
+    .trim()
+    .min(1, { message: 'NOMOR BL WAJIB DIISI' }),
 
   shippinginstructiondetail_nobukti: z
     .string({ message: 'SHIPPING INSTRUCTION DETAIL NO BUKTI WAJIB DIISI' })
-    .nonempty({ message: 'SHIPPING INSTRUCTION DETAIL NO BUKTI WAJIB DIISI' }),
+    .trim()
+    .min(1, { message: 'SHIPPING INSTRUCTION DETAIL NO BUKTI WAJIB DIISI' }),
 
   keterangan: z.string().nullable().optional(),
 

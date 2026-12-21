@@ -13,6 +13,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { dbMssql } from 'src/common/utils/db';
@@ -65,12 +66,12 @@ export class JenissealService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(vjs.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
             query.orWhereRaw(`CAST(vjs.?? AS TEXT) ILIKE ?`, [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           }
         });
@@ -85,12 +86,12 @@ export class JenissealService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(vjs.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`vjs.statusaktif_${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`vjs.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`vjs.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -114,7 +115,7 @@ export class JenissealService {
     const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
     switch (sortBy) {
       case 'statusaktif':
-        return { col: 'text', dir: 'asc' }; 
+        return { col: 'text', dir: 'asc' };
       case 'statusbank':
         return { col: 'statusbank_text', dir };
       case 'statusdefault':
@@ -469,11 +470,7 @@ export class JenissealService {
     }
   }
 
-  private readonly EXPORT_COLUMNS = [
-    'vjs.nama',
-    'vjs.keterangan',
-    'vjs.text',
-  ];
+  private readonly EXPORT_COLUMNS = ['vjs.nama', 'vjs.keterangan', 'vjs.text'];
 
   buildExportQuery(
     {
@@ -548,15 +545,8 @@ export class JenissealService {
       'LAPORAN JENIS SEAL',
       'Data Export',
     ],
-    headers: [
-      'NO.',
-      'NAMA',
-      'KETERANGAN',
-      'STATUS AKTIF',
-    ],
-    columnWidths: [
-      5, 25, 50, 15,
-    ],
+    headers: ['NO.', 'NAMA', 'KETERANGAN', 'STATUS AKTIF'],
+    columnWidths: [5, 25, 50, 15],
     columnFormats: [
       null, // NO.
       null, // NAMA

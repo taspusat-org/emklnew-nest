@@ -7,7 +7,7 @@ import {
 
 import { dbMssql } from 'src/common/utils/db';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import * as fs from 'fs';
@@ -141,8 +141,12 @@ export class AsalkapalService {
           'u.container_id',
           'container.nama as container',
           'u.modifiedby',
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'p.memo',
           'p.text',
         ])
@@ -169,20 +173,32 @@ export class AsalkapalService {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
                 field,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (field === 'coagiro_ket') {
               qb.orWhere(
                 'coagiro.keterangancoa',
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (field === 'cabang') {
-              qb.orWhere('cabang.nama', 'ilike', `%${sanitizedValue}%`);
+              qb.orWhere(
+                'cabang.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (field === 'container') {
-              qb.orWhere('container.nama', 'ilike', `%${sanitizedValue}%`);
+              qb.orWhere(
+                'container.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              qb.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `u.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
         });
@@ -193,18 +209,30 @@ export class AsalkapalService {
           const sanitizedValue = String(value);
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else if (key === 'cabang') {
-              query.andWhere(`cabang.nama`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `cabang.nama`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'container') {
-              query.andWhere(`container.nama`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `container.nama`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'text' || key === 'memo') {
               query.andWhere(`p.${key}`, '=', sanitizedValue);
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -263,7 +291,6 @@ export class AsalkapalService {
         .orderBy('m.cabang', 'ASC');
 
       const data = await query;
-
 
       return data;
     } catch (error) {

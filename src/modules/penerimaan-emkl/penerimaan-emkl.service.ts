@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Column, Workbook } from 'exceljs';
 import { LocksService } from '../locks/locks.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { GlobalService } from '../global/global.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -170,8 +170,12 @@ export class PenerimaanEmklService {
           'u.format',
           'u.statusaktif',
           'u.modifiedby',
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'coadebet.keterangancoa as coadebet_nama',
           'coakredit.keterangancoa as coakredit_nama',
           'coabankdebet.keterangancoa as coabankdebet_nama',
@@ -241,39 +245,53 @@ export class PenerimaanEmklService {
         const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('u.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.keterangan', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('coadebet.keterangancoa', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('coakredit.keterangancoa', 'ilike', `%${sanitizedValue}%`)
+            .orWhere('u.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.keterangan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere(
+              'coadebet.keterangancoa',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere(
+              'coakredit.keterangancoa',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
             .orWhere(
               'coabankdebet.keterangancoa',
               'ilike',
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             )
             .orWhere(
               'coabankkredit.keterangancoa',
               'ilike',
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             )
             .orWhere(
               'coahutangdebet.keterangancoa',
               'ilike',
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             )
             .orWhere(
               'coahutangkredit.keterangancoa',
               'ilike',
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             )
-            .orWhere('coaproses.keterangancoa', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('p.text', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.modifiedby', 'ilike', `%${sanitizedValue}%`)
-            .orWhereRaw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-              `%${sanitizedValue}%`,
-            ])
-            .orWhereRaw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-              `%${sanitizedValue}%`,
-            ]);
+            .orWhere(
+              'coaproses.keterangancoa',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere('p.text', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.modifiedby', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhereRaw(
+              "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+              [`%${escapeLike(sanitizedValue)}%`],
+            )
+            .orWhereRaw(
+              "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+              [`%${escapeLike(sanitizedValue)}%`],
+            );
         });
       }
 
@@ -282,51 +300,51 @@ export class PenerimaanEmklService {
           const sanitizedValue = String(value);
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else if (key === 'coadebet_text') {
               query.andWhere(
                 'coadebet.keterangancoa',
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coakredit_text') {
               query.andWhere(
                 'coakredit.keterangancoa',
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coabankdebet_text') {
               query.andWhere(
                 'coabankdebet.keterangancoa',
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coabankkredit_text') {
               query.andWhere(
                 'coabankkredit.keterangancoa',
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coahutangdebet_text') {
               query.andWhere(
                 'coahutangdebet.keterangancoa',
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coahutangkredit_text') {
               query.andWhere(
                 'coahutangkredit.keterangancoa',
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coaproses_text') {
               query.andWhere(
                 'coaproses.keterangancoa',
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'nilaiprosespenerimaan_text') {
               query.andWhere('nilaiprosespenerimaan.id', '=', sanitizedValue);
@@ -337,11 +355,19 @@ export class PenerimaanEmklService {
             } else if (key === 'statuspenarikan_text') {
               query.andWhere('statuspenarikan.id', '=', sanitizedValue);
             } else if (key === 'format_text') {
-              query.andWhere('p.text', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p.text',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'statusaktif_text') {
               query.andWhere(`q.id`, '=', sanitizedValue);
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -372,30 +398,22 @@ export class PenerimaanEmklService {
         } else if (sort?.sortBy === 'nilaiprosespenerimaan') {
           const memoExpr =
             '(CASE WHEN nilaiprosespenerimaan.memo IS JSON THEN nilaiprosespenerimaan.memo::jsonb END)';
-          query.orderByRaw(
-            `(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`,
-          );
+          query.orderByRaw(`(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`);
         } else if (sort?.sortBy === 'nilaiprosespengeluaran') {
           const memoExpr =
             '(CASE WHEN nilaiprosespengeluaran.memo IS JSON THEN nilaiprosespengeluaran.memo::jsonb END)';
-          query.orderByRaw(
-            `(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`,
-          );
+          query.orderByRaw(`(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`);
         } else if (sort?.sortBy === 'nilaiproseshutang') {
-          const memoExpr = '(CASE WHEN nilaiproseshutang.memo IS JSON THEN nilaiproseshutang.memo::jsonb END)';
-          query.orderByRaw(
-            `(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`,
-          );
+          const memoExpr =
+            '(CASE WHEN nilaiproseshutang.memo IS JSON THEN nilaiproseshutang.memo::jsonb END)';
+          query.orderByRaw(`(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`);
         } else if (sort?.sortBy === 'statuspenarikan') {
-          const memoExpr = '(CASE WHEN statuspenarikan.memo IS JSON THEN statuspenarikan.memo::jsonb END)';
-          query.orderByRaw(
-            `(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`,
-          );
+          const memoExpr =
+            '(CASE WHEN statuspenarikan.memo IS JSON THEN statuspenarikan.memo::jsonb END)';
+          query.orderByRaw(`(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`);
         } else if (sort?.sortBy === 'statusaktif') {
           const memoExpr = '(CASE WHEN q.memo IS JSON THEN q.memo::jsonb END)';
-          query.orderByRaw(
-            `(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`,
-          );
+          query.orderByRaw(`(${memoExpr} ->> 'MEMO') ${sort.sortDirection}`);
         } else {
           query.orderBy(sort.sortBy, sort.sortDirection);
         }

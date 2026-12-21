@@ -3,6 +3,7 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  HttpException,
 } from '@nestjs/common';
 import { CreateScheduleKapalDto } from './dto/create-schedule-kapal.dto';
 // import { UpdateScheduleKapalDto } from './dto/update-schedule-kapal.dto';
@@ -14,6 +15,7 @@ import {
   toNumeric,
   calculateItemIndex,
   getFetchedPages,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import { GlobalService } from '../global/global.service';
@@ -87,13 +89,13 @@ export class ScheduleKapalService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(vsk.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [kolomView(field), `%${sanitizedValue}%`],
+              [kolomView(field), `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
             query.orWhere(
               `vsk.${kolomView(field)}`,
               'ilike',
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             );
           }
         });
@@ -109,12 +111,16 @@ export class ScheduleKapalService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(vsk.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           kolomView(key),
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`vsk.statusaktif_${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`vsk.${kolomView(key)}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(
+          `vsk.${kolomView(key)}`,
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       }
     });
   }
@@ -281,6 +287,9 @@ export class ScheduleKapalService {
         pagedData,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       throw new Error(`Error creating schedule kapal: ${error.message}`);
     }
   }
@@ -420,6 +429,9 @@ export class ScheduleKapalService {
         },
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       this.logger.error('Error fetching schedule kapal data', error?.stack);
       throw new InternalServerErrorException(
         'Failed to fetch schedule kapal data',

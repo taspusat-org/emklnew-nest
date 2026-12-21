@@ -16,14 +16,8 @@ import {
   Put,
   Res,
 } from '@nestjs/common';
-import {
-  CreateTradoDto,
-  CreateTradoSchema,
-} from './dto/create-trado.dto';
-import {
-  UpdateTradoDto,
-  UpdateTradoSchema,
-} from './dto/update-trado.dto';
+import { CreateTradoDto, CreateTradoSchema } from './dto/create-trado.dto';
+import { UpdateTradoDto, UpdateTradoSchema } from './dto/update-trado.dto';
 import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
 import {
   FindAllDto,
@@ -37,10 +31,7 @@ import * as fs from 'fs';
 import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
 import { TradoService } from './trado.service';
 import { ReportJobService } from 'src/common/report/report-job.service';
-import {
-  ReportTradoDto,
-  ReportTradoSchema,
-} from './dto/report-trado.dto';
+import { ReportTradoDto, ReportTradoSchema } from './dto/report-trado.dto';
 
 @Controller('trado')
 export class TradoController {
@@ -53,10 +44,7 @@ export class TradoController {
   @Post()
   //@Trado
   async create(
-    @Body(
-      new ZodValidationPipe(CreateTradoSchema),
-      KeyboardOnlyValidationPipe,
-    )
+    @Body(new ZodValidationPipe(CreateTradoSchema), KeyboardOnlyValidationPipe)
     data: CreateTradoDto,
     @Req() req,
   ) {
@@ -75,6 +63,7 @@ export class TradoController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@Trado
   @UsePipes(new ZodValidationPipe(FindAllSchema))
@@ -115,7 +104,7 @@ export class TradoController {
   //@Trado
   async update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateTradoSchema))
+    @Body(new ZodValidationPipe(UpdateTradoSchema), KeyboardOnlyValidationPipe)
     data: UpdateTradoDto,
     @Req() req,
   ) {

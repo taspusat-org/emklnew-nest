@@ -150,6 +150,7 @@ export class EstimasiBiayaHeaderController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@ESTIMASI-BIAYA-HEADER
   @UsePipes(new ZodValidationPipe(FindAllSchema))

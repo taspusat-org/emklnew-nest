@@ -1,8 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { UpdatePenerimaanemkldetailDto } from './dto/update-penerimaanemkldetail.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { withUuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 
 @Injectable()
 export class PenerimaanemkldetailService {
@@ -198,10 +198,10 @@ export class PenerimaanemkldetailService {
             if (field === 'created_at' || field === 'updated_at') {
               qb.orWhereRaw(
                 `TO_CHAR(p.${field}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`,
-                [`%${sanitized}%`],
+                [`%${escapeLike(sanitized)}%`],
               );
             } else {
-              qb.orWhere(`p.${field}`, 'ilike', `%${sanitized}%`);
+              qb.orWhere(`p.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
             }
           });
         });
@@ -215,10 +215,10 @@ export class PenerimaanemkldetailService {
         if (key === 'created_at' || key === 'updated_at') {
           query.andWhereRaw(
             `TO_CHAR(p.${key}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`,
-            [`%${value}%`],
+            [`%${escapeLike(value)}%`],
           );
         } else {
-          query.andWhere(`p.${key}`, 'ilike', `%${value}%`);
+          query.andWhere(`p.${key}`, 'ilike', `%${escapeLike(value)}%`);
         }
       });
 
@@ -233,6 +233,9 @@ export class PenerimaanemkldetailService {
         data: result,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error in findAll Penerimaan Emkl Detail', error);
       throw new Error(error);
     }
