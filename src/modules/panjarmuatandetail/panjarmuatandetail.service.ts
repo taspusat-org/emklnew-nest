@@ -1,432 +1,497 @@
 import {
+  BadRequestException,
+  HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
-  NotFoundException,
-  HttpException,
 } from '@nestjs/common';
+import { Knex } from 'knex';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
+import { escapeLike, UtilsService, withUuidV7 } from 'src/utils/utils.service';
+import { normalizeAngka } from 'src/modules/panjarheader/dto/create-panjarheader.dto';
+
+type Filters = Record<string, string | number | null | undefined>;
+
+/**
+ * Satu baris detail yang dikirim PanjarheaderService. `nobukti` & `modifiedby`
+ * diisi header; field lain berasal dari form (sudah lolos DTO).
+ */
+export interface PanjarDetailPayload {
+  id?: string | number | null;
+  nobukti: string;
+  orderanmuatan_nobukti: string;
+  estimasi: string | number;
+  nominal: string | number;
+  keterangan?: string | null;
+  modifiedby: string;
+}
+
+/** Satu baris grid detail. Angka berupa teks numeric dari driver pg. */
+export interface PanjarDetailRow {
+  id: string;
+  panjar_id: string;
+  nobukti: string;
+  orderanmuatan_nobukti: string;
+  estimasi: string | null;
+  nominal: string | null;
+  keterangan: string | null;
+  info: string | null;
+  modifiedby: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface PanjarDetailListResult {
+  data: PanjarDetailRow[];
+  type: 'json' | 'local';
+  total: number;
+  pagination: {
+    currentPage: number;
+    totalPages: number;
+    totalItems: number;
+    itemsPerPage: number;
+  };
+}
+
+export interface PanjarDetailSyncResult {
+  inserted: number;
+  updated: number;
+  deleted: number;
+}
+
+/** Kolom detail yang disimpan (selain id/panjar_id/created_at/updated_at). */
+interface DetailData {
+  nobukti: string;
+  orderanmuatan_nobukti: string;
+  estimasi: string;
+  nominal: string;
+  keterangan: string | null;
+  modifiedby: string;
+}
+
+const DEFAULT_SORT = 'created_at';
 
 @Injectable()
 export class PanjarmuatandetailService {
-  private readonly tableName: string = 'panjarmuatandetail';
-  // Baca lewat view (lihat create-vpanjar-pg.sql), tulis lewat tabel base —
-  // pola yang sama dengan pengeluarandetail (vpengeluarandetail) dan shipping
-  // instruction detail (vshippinginstructiondetail).
-  private readonly viewName: string = 'vpanjarmuatandetail';
-
   private readonly logger = new Logger(PanjarmuatandetailService.name);
+  private readonly tableName = 'panjarmuatandetail';
+  private readonly viewName = 'vpanjarmuatandetail';
+
+  private readonly TEXT_COLUMNS: readonly string[] = [
+    'nobukti',
+    'orderanmuatan_nobukti',
+    'keterangan',
+    'modifiedby',
+  ];
+  private readonly NUMERIC_COLUMNS: readonly string[] = ['estimasi', 'nominal'];
+  private readonly DATETIME_COLUMNS: readonly string[] = [
+    'created_at',
+    'updated_at',
+  ];
+  /** Key filter yang diterima dari grid. Key lain diabaikan (bukan 500). */
+  private readonly FILTER_COLUMNS: readonly string[] = [
+    ...this.TEXT_COLUMNS,
+    ...this.NUMERIC_COLUMNS,
+    ...this.DATETIME_COLUMNS,
+  ];
+  private readonly SORTABLE: ReadonlySet<string> = new Set(this.FILTER_COLUMNS);
 
   constructor(
     private readonly utilsService: UtilsService,
     private readonly logTrailService: LogtrailService,
   ) {}
 
-  private toNumeric(value: any): number | null {
-    if (value === null || value === undefined || value === '') return null;
-    if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-    const parsed = parseFloat(String(value).replace(/[^0-9.-]/g, ''));
-    return Number.isNaN(parsed) ? null : parsed;
+  /**
+   * Sumber data grid detail: view `vpanjarmuatandetail` (migration
+   * `20261205000003_create_vpanjar.ts`), dialiaskan `u`. Tulis tetap ke tabel.
+   */
+  private source(): string {
+    return `${this.viewName} as u`;
   }
 
-  async create(details: any, id: any = 0, trx: any = null) {
-    try {
-      const time = this.utilsService.getTime();
-      const logData: any[] = [];
+  private rowColumns(db: Knex): (string | Knex.Raw)[] {
+    return [
+      'u.id',
+      'u.panjar_id',
+      'u.nobukti',
+      'u.orderanmuatan_nobukti',
+      'u.estimasi',
+      'u.nominal',
+      'u.keterangan',
+      'u.info',
+      'u.modifiedby',
+      db.raw("to_char(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+      db.raw("to_char(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+    ];
+  }
 
-      if (!details || details.length === 0) {
-        await trx(this.tableName).delete().where('panjar_id', id);
-        return;
-      }
-
-      const existingRows: any[] = []; // baris dgn id nyata (bukan '0'/kosong)
-      const newRows: any[] = [];
-
-      for (const data of details) {
-        // Uppercase HANYA kolom teks manusiawi. id (PK), panjar_id (FK), dan
-        // orderanmuatan_nobukti adalah kunci bertipe text (case-sensitive);
-        // blanket uppercase meng-corrupt id sehingga lookup-by-id gagal.
-        if (typeof data.keterangan === 'string') {
-          data.keterangan = data.keterangan.toUpperCase();
-        }
-
-        data.estimasi = this.toNumeric(data.estimasi);
-        data.nominal = this.toNumeric(data.nominal);
-
-        const isNew = !data.id || String(data.id) === '0';
-        if (!isNew) {
-          const existingData = await trx(this.tableName)
-            .where('id', data.id)
-            .first();
-
-          if (existingData) {
-            data.created_at = existingData.created_at;
-            data.updated_at = existingData.updated_at;
-            if (this.utilsService.hasChanges(data, existingData)) {
-              data.updated_at = time;
-              data.aksi = 'UPDATE';
-            } else {
-              data.aksi = 'NO UPDATE';
-            }
-            existingRows.push(data);
-          } else {
-            // id dikirim tapi barisnya sudah tidak ada (mis. dihapus user lain)
-            // -> perlakukan sebagai baris baru daripada menelan datanya diam2.
-            data.created_at = time;
-            data.updated_at = time;
-            data.aksi = 'CREATE';
-            newRows.push(data);
-          }
-        } else {
-          data.created_at = time;
-          data.updated_at = time;
-          data.aksi = 'CREATE';
-          newRows.push(data);
-        }
-
-        logData.push({ ...data, created_at: time });
-      }
-
-      // UPDATE baris existing (per baris).
-      let updatedData: any = null;
-      for (const row of existingRows) {
-        const res = await trx(this.tableName)
-          .where('id', row.id)
-          .update({
-            nobukti: row.nobukti,
-            panjar_id: row.panjar_id ?? id,
-            orderanmuatan_nobukti: row.orderanmuatan_nobukti,
-            estimasi: row.estimasi,
-            nominal: row.nominal,
-            keterangan: row.keterangan,
-            info: row.info ?? null,
-            modifiedby: row.modifiedby,
-            created_at: row.created_at,
-            updated_at: row.updated_at,
-          })
-          .returning('*');
-        if (res && res[0]) updatedData = res[0];
-      }
-
-      // Baris di DB (panjar_id = id) yang tak dikirim lagi -> log DELETE, hapus.
-      const incomingIds = existingRows.map((r) => r.id);
-      const getDeleted = await trx(this.tableName)
-        .where('panjar_id', id)
-        .modify((qb: any) => {
-          if (incomingIds.length) qb.whereNotIn('id', incomingIds);
-        })
-        .select('*');
-
-      const pushToLogWithAction = getDeleted.map((entry: any) => ({
-        ...entry,
-        aksi: 'DELETE',
-      }));
-      const finalData = logData.concat(pushToLogWithAction);
-
-      await trx(this.tableName)
-        .where('panjar_id', id)
-        .modify((qb: any) => {
-          if (incomingIds.length) qb.whereNotIn('id', incomingIds);
-        })
-        .del();
-
-      // INSERT baris baru dgn uuid v7.
-      let insertedData: any = null;
-      if (newRows.length > 0) {
-        const toInsert = newRows.map((r: any) => ({
-          nobukti: r.nobukti,
-          panjar_id: id,
-          orderanmuatan_nobukti: r.orderanmuatan_nobukti,
-          estimasi: r.estimasi,
-          nominal: r.nominal,
-          keterangan: r.keterangan,
-          info: r.info ?? null,
-          modifiedby: r.modifiedby,
-          created_at: r.created_at,
-          updated_at: r.updated_at,
-        }));
-
-        insertedData = await trx(this.tableName)
-          .insert(await withUuidV7(trx, toInsert))
-          .returning('*')
-          .then((result: any) => result[0])
-          .catch((error: any) => {
-            console.error('Error inserting data panjar muatan detail:', error);
-            throw error;
-          });
-      }
-
-      await this.logTrailService.create(
-        {
-          namatabel: this.tableName,
-          postingdari: 'PANJAR HEADER',
-          idtrans: id,
-          nobuktitrans: id,
-          aksi: 'EDIT',
-          datajson: JSON.stringify(finalData),
-          modifiedby: details[0].modifiedby || 'unknown',
-        },
-        trx,
-      );
-
-      return updatedData || insertedData;
-    } catch (error) {
-      console.error(
-        'Error process creating panjar muatan detail in service:',
-        error.message,
-      );
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new InternalServerErrorException(
-        'Error process creating panjar muatan detail in service',
-      );
+  private matchColumn(
+    qb: Knex.QueryBuilder,
+    key: string,
+    value: string,
+    mode: 'and' | 'or',
+  ): void {
+    const where = mode === 'and' ? 'andWhereRaw' : 'orWhereRaw';
+    if (this.DATETIME_COLUMNS.includes(key)) {
+      qb[where]("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
+        key,
+        `%${escapeLike(value)}%`,
+      ]);
+    } else if (this.NUMERIC_COLUMNS.includes(key)) {
+      // Grid menampilkan "1,250,000.00"; buang pemisah ribuan. Kolom numeric
+      // wajib di-cast ke text (ilike numeric = "operator does not exist").
+      const digits = value.replace(/,/g, '');
+      if (!digits) return;
+      qb[where]('u.??::text ilike ?', [key, `%${escapeLike(digits)}%`]);
+    } else {
+      qb[where]('u.?? ilike ?', [key, `%${escapeLike(value)}%`]);
     }
   }
 
   private applyFilters(
-    qb: any,
-    filters: Record<string, any>,
+    qb: Knex.QueryBuilder,
+    filters: Filters = {},
     search?: string,
   ): void {
-    // panjar_id diurus terpisah (exact match) oleh pemanggil.
-    const excludeSearchKeys = ['panjar_id'];
-
-    const searchFields = Object.keys(filters || {}).filter(
-      (k) => !excludeSearchKeys.includes(k),
+    const keys = Object.keys(filters ?? {}).filter((k) =>
+      this.FILTER_COLUMNS.includes(k),
     );
+    const term = String(search ?? '').trim();
 
-    if (search && searchFields.length > 0) {
-      const sanitizedValue = String(search).trim();
-
-      qb.where((query: any) => {
-        searchFields.forEach((field) => {
-          if (['created_at', 'updated_at'].includes(field)) {
-            query.orWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
-              field,
-              `%${escapeLike(sanitizedValue)}%`,
-            ]);
-          } else if (field === 'estimasi' || field === 'nominal') {
-            // Bertipe numeric: wajib cast ke text dulu. `ilike` langsung ke
-            // kolom numeric bikin "operator does not exist: numeric ~~ unknown".
-            query.orWhereRaw('p.??::text like ?', [
-              field,
-              `%${escapeLike(sanitizedValue)}%`,
-            ]);
-          } else {
-            query.orWhere(
-              `p.${field}`,
-              'ilike',
-              `%${escapeLike(sanitizedValue)}%`,
-            );
-          }
-        });
+    if (term && keys.length > 0) {
+      qb.where((group) => {
+        keys.forEach((key) => this.matchColumn(group, key, term, 'or'));
       });
     }
 
-    for (const [key, value] of Object.entries(filters || {})) {
-      if (excludeSearchKeys.includes(key)) continue;
-      if (value === null || value === undefined || value === '') continue;
-
-      const sanitizedValue = String(value);
-      switch (key) {
-        case 'created_at':
-        case 'updated_at':
-          qb.andWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
-            key,
-            `%${escapeLike(sanitizedValue)}%`,
-          ]);
-          break;
-        case 'estimasi':
-        case 'nominal':
-          qb.andWhereRaw('p.??::text like ?', [
-            key,
-            `%${escapeLike(sanitizedValue)}%`,
-          ]);
-          break;
-        default:
-          qb.andWhere(`p.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
-      }
-    }
+    keys.forEach((key) => {
+      const raw = filters?.[key];
+      if (raw === null || raw === undefined || raw === '') return;
+      this.matchColumn(qb, key, String(raw).trim(), 'and');
+    });
   }
 
-  async findAll(
-    id: string,
-    trx: any,
-    { search, filters, pagination, sort, useCustomOffset }: FindAllParams,
-  ) {
-    const { page = 1, limit = 0, customOffset } = pagination ?? {};
+  /**
+   * Urutan default = urutan input (created_at). Satu bukti di-insert dalam satu
+   * batch sehingga created_at-nya kembar; id (uuid v7, naik berurutan) menjadi
+   * pengurut kedua supaya OFFSET stabil.
+   */
+  private applyOrder(
+    qb: Knex.QueryBuilder,
+    sortBy?: string,
+    sortDirection?: string,
+  ): void {
+    const dir = String(sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const col = this.SORTABLE.has(sortBy ?? '')
+      ? (sortBy as string)
+      : DEFAULT_SORT;
+    qb.orderBy(`u.${col}`, dir).orderBy('u.id', dir);
+  }
 
-    if (!id || String(id) === '0') {
-      // Bentuk balikan tetap lengkap (bukan cuma `{ data: [] }`) supaya grid
-      // yang membaca pagination.totalItems saat header belum dipilih tidak
-      // menemukan undefined lalu menghitung totalPages = NaN.
-      return {
-        status: false,
-        message: 'No data found',
-        data: [],
-        type: 'local',
-        total: 0,
-        pagination: {
-          currentPage: Number(page),
-          totalPages: 0,
-          totalItems: 0,
-          itemsPerPage: Number(limit),
-        },
-      };
-    }
+  private emptyResult(page: number, limit: number): PanjarDetailListResult {
+    return {
+      data: [],
+      type: 'local',
+      total: 0,
+      pagination: {
+        currentPage: page,
+        totalPages: 0,
+        totalItems: 0,
+        itemsPerPage: limit,
+      },
+    };
+  }
+
+  /**
+   * Detail satu panjar untuk grid detail & form edit. Bentuk balikan selalu
+   * lengkap (termasuk `pagination`) walau kosong atau header belum dipilih,
+   * supaya grid berjendela tahu kapan berhenti memuat.
+   */
+  async findAll(
+    panjarId: string | undefined,
+    params: FindAllParams,
+    db: Knex,
+  ): Promise<PanjarDetailListResult> {
+    const { search, filters, pagination, sort, useCustomOffset } = params;
+    const page = Number(pagination?.page) || 1;
+    const limit = Number(pagination?.limit) || 0; // 0 = semua baris
+
+    const headerId = String(panjarId ?? '').trim();
+    if (!headerId) return this.emptyResult(page, limit);
 
     try {
-      const safeFilters = filters || {};
-      const sortBy = sort?.sortBy || 'nobukti';
-      const sortDirection =
-        sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
-
-      // COUNT dari view dengan filter yang SAMA persis dengan query data —
-      // memakai COUNT tanpa filter membuat totalPages dan windowed pagination
-      // ikut salah begitu ada filter kolom / search aktif.
-      const countResult = await trx(`${this.viewName} as p`)
-        .count('p.id as total')
-        .where('p.panjar_id', id)
-        .modify((qb: any) => this.applyFilters(qb, safeFilters, search))
+      const countRow = await db
+        .from(this.source())
+        .count('u.id as total')
+        .where('u.panjar_id', headerId)
+        .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
-      const total = Number(countResult?.total ?? 0);
+      const total = Number(countRow?.total ?? 0);
 
-      const query = trx(`${this.viewName} as p`)
-        .select(
-          'p.id',
-          'p.panjar_id',
-          'p.nobukti',
-          'p.orderanmuatan_nobukti',
-          'p.estimasi',
-          'p.nominal',
-          'p.keterangan',
-          'p.info',
-          'p.modifiedby',
-          trx.raw(
-            "TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
-          ),
-          trx.raw(
-            "TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
-          ),
-        )
-        .where('p.panjar_id', id);
+      const query = db
+        .from(this.source())
+        .select(this.rowColumns(db))
+        .where('u.panjar_id', headerId)
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .modify((qb) => this.applyOrder(qb, sort?.sortBy, sort?.sortDirection));
 
-      query.modify((qb: any) => this.applyFilters(qb, safeFilters, search));
-
-      // Urutan HARUS deterministik: tanpa itu offset/limit bisa memulangkan
-      // baris yang sama di dua halaman berbeda (atau melewatkan baris) saat
-      // grid menggeser window. Seluruh detail satu bukti di-insert dalam satu
-      // batch sehingga created_at-nya identik — id (PK, unik) jadi tiebreaker
-      // terakhir supaya urutan dijamin total dan stabil antar request.
-      query.orderBy(`p.${sortBy}`, sortDirection);
-      if (sortBy !== 'created_at') {
-        query.orderBy('p.created_at', 'asc');
-      }
-      if (sortBy !== 'id') {
-        query.orderBy('p.id', 'asc');
+      if (limit > 0) {
+        const offset =
+          useCustomOffset && pagination?.customOffset !== undefined
+            ? pagination.customOffset
+            : (page - 1) * limit;
+        query.offset(offset).limit(limit);
       }
 
-      const offset =
-        useCustomOffset === true && customOffset !== undefined
-          ? customOffset
-          : (Number(page) - 1) * Number(limit);
-
-      // limit 0/undefined = ambil semua. Dipakai pemanggil non-grid yang butuh
-      // seluruh detail satu panjar sekaligus (FormPanjarHeader, exportToExcel).
-      if (Number(limit) > 0) {
-        query.offset(offset).limit(Number(limit));
-      }
-
-      const data = await query;
-
-      const totalPages =
-        Number(limit) > 0 ? Math.ceil(total / Number(limit)) : 1;
-      const responseType = total > 500 ? 'json' : 'local';
-
-      if (!data.length) {
-        this.logger.warn('No Data found');
-      }
-
+      const data: PanjarDetailRow[] = await query;
       return {
-        status: data.length > 0,
-        message:
-          data.length > 0
-            ? 'Panjar Muatan Detail data fetched successfully'
-            : 'No data found',
         data,
-        type: responseType,
+        type: total > 500 ? 'json' : 'local',
         total,
         pagination: {
-          currentPage: Number(page),
-          totalPages,
+          currentPage: page,
+          totalPages: limit > 0 ? Math.ceil(total / limit) : total > 0 ? 1 : 0,
           totalItems: total,
-          itemsPerPage: Number(limit),
+          itemsPerPage: limit,
         },
       };
     } catch (error) {
-      console.error('Error to findAll panjar muatan detail in service', error);
-      throw new Error(error);
-    }
-  }
-
-  async delete(id: string, trx: any, modifiedby: any) {
-    try {
-      const deletedData = await this.utilsService.lockAndDestroy(
-        id,
-        this.tableName,
-        'id',
-        trx,
+      this.logger.error(
+        'Gagal mengambil data panjar muatan detail',
+        (error as Error)?.stack,
       );
-
-      await this.logTrailService.create(
-        {
-          namatabel: this.tableName,
-          postingdari: 'DELETE PANJAR MUATAN DETAIL',
-          idtrans: id,
-          nobuktitrans: id,
-          aksi: 'DELETE',
-          datajson: JSON.stringify(deletedData),
-          modifiedby: String(modifiedby ?? '').toUpperCase(),
-        },
-        trx,
-      );
-
-      return { status: 200, message: 'Data deleted successfully', deletedData };
-    } catch (error) {
-      console.log(
-        'Error deleting panjar muatan detail rincian biaya in service:',
-        error,
-      );
-      if (error instanceof HttpException) {
-        throw error;
-      }
       throw new InternalServerErrorException(
-        'Failed to delete panjar muatan detail in service',
+        'GAGAL MENGAMBIL DATA PANJAR MUATAN DETAIL.',
       );
     }
   }
 
-  async findOne(id: string, trx: any) {
-    try {
-      const result = await trx(`${this.viewName} as p`)
-        .select('p.*')
-        .where('p.id', id)
-        .first();
-
-      if (!result) {
-        throw new NotFoundException('Data not found');
-      }
-
-      return result;
-    } catch (error) {
-      console.error('Error fetching panjar muatan detail by id:', error);
-      if (error instanceof NotFoundException) {
-        throw error;
-      }
-      throw new InternalServerErrorException('Failed to fetch data by id');
+  /** Nilai yang disimpan; DTO sudah memvalidasi, pipe tidak mentransformasi. */
+  private toData(row: PanjarDetailPayload, index: number): DetailData {
+    const estimasi = normalizeAngka(row.estimasi);
+    const nominal = normalizeAngka(row.nominal);
+    const issues: { path: (string | number)[]; message: string }[] = [];
+    if (estimasi === null) {
+      issues.push({
+        path: ['details', index, 'estimasi'],
+        message: 'ESTIMASI HARUS ANGKA',
+      });
     }
+    if (nominal === null) {
+      issues.push({
+        path: ['details', index, 'nominal'],
+        message: 'NOMINAL HARUS ANGKA',
+      });
+    }
+    if (issues.length) throw new BadRequestException(issues);
+
+    const keterangan = String(row.keterangan ?? '')
+      .trim()
+      .toUpperCase();
+    return {
+      nobukti: row.nobukti,
+      // Nomor orderan adalah kunci (case-sensitive): disimpan apa adanya.
+      orderanmuatan_nobukti: String(row.orderanmuatan_nobukti).trim(),
+      estimasi: estimasi as string,
+      nominal: nominal as string,
+      keterangan: keterangan || null,
+      modifiedby: row.modifiedby,
+    };
+  }
+
+  /**
+   * Bandingkan isi form dengan baris tersimpan. Angka dibandingkan setelah
+   * dinormalisasi: driver pg mengembalikan numeric apa adanya ('222222',
+   * '2.0'), sedangkan form menghasilkan '222222.00' — `hasChanges` (!=) akan
+   * menganggapnya berubah.
+   */
+  private isChanged(
+    data: DetailData,
+    existing: Record<string, unknown>,
+  ): boolean {
+    return (Object.keys(data) as (keyof DetailData)[]).some((key) => {
+      // Pengguna lain yang menyimpan tanpa mengubah baris ini bukan perubahan.
+      if (key === 'modifiedby') return false;
+      if (key === 'estimasi' || key === 'nominal') {
+        return normalizeAngka(existing[key]) !== data[key];
+      }
+      return (existing[key] ?? null) !== (data[key] ?? null);
+    });
+  }
+
+  /** Nomor orderan yang tidak ada di `orderanmuatan` -> error di baris itu. */
+  private async assertOrderanAda(
+    rows: DetailData[],
+    trx: Knex.Transaction,
+  ): Promise<void> {
+    const nomor = [...new Set(rows.map((r) => r.orderanmuatan_nobukti))];
+    if (!nomor.length) return;
+    const found: string[] = await trx('orderanmuatan')
+      .whereIn('nobukti', nomor)
+      .pluck('nobukti');
+    const ada = new Set(found);
+    const issues = rows
+      .map((r, index) => ({ r, index }))
+      .filter(({ r }) => !ada.has(r.orderanmuatan_nobukti))
+      .map(({ r, index }) => ({
+        path: ['details', index, 'orderanmuatan_nobukti'],
+        message: `ORDERAN MUATAN ${r.orderanmuatan_nobukti} TIDAK DITEMUKAN`,
+      }));
+    if (issues.length) throw new BadRequestException(issues);
+  }
+
+  /**
+   * Sinkronkan detail satu panjar dengan isi form, di dalam transaksi header:
+   * - baris ber-id milik header ini -> di-update bila berubah;
+   * - baris milik header ini yang tidak dikirim lagi -> dihapus;
+   * - baris tanpa id (atau id yang bukan milik header ini) -> di-insert dengan
+   *   id baru (withUuidV7). id dari body tidak pernah dipakai untuk menulis ke
+   *   baris header lain.
+   * Semua perubahan tercatat di logtrail (satu entri, aksi per baris).
+   */
+  async create(
+    details: PanjarDetailPayload[],
+    headerId: string,
+    trx: Knex.Transaction,
+  ): Promise<PanjarDetailSyncResult> {
+    try {
+      const incoming = (details ?? []).map((row, index) => ({
+        id: row.id === null || row.id === undefined ? '' : String(row.id),
+        data: this.toData(row, index),
+      }));
+      await this.assertOrderanAda(
+        incoming.map((r) => r.data),
+        trx,
+      );
+
+      const existingRows: Record<string, unknown>[] = await trx(this.tableName)
+        .where('panjar_id', headerId)
+        .select('*');
+      const existingById = new Map(
+        existingRows.map((row) => [String(row.id), row]),
+      );
+
+      const now = this.utilsService.getTime();
+      const keptIds = new Set<string>();
+      const toUpdate: { id: string; data: DetailData; changed: boolean }[] = [];
+      const toInsert: Record<string, unknown>[] = [];
+
+      for (const row of incoming) {
+        const existing = row.id ? existingById.get(row.id) : undefined;
+        if (existing && !keptIds.has(row.id)) {
+          keptIds.add(row.id);
+          toUpdate.push({
+            id: row.id,
+            data: row.data,
+            changed: this.isChanged(row.data, existing),
+          });
+        } else {
+          toInsert.push({
+            ...row.data,
+            panjar_id: headerId,
+            created_at: now,
+            updated_at: now,
+          });
+        }
+      }
+
+      const toDelete = existingRows.filter(
+        (row) => !keptIds.has(String(row.id)),
+      );
+
+      if (toDelete.length) {
+        await trx(this.tableName)
+          .where('panjar_id', headerId)
+          .whereIn(
+            'id',
+            toDelete.map((row) => String(row.id)),
+          )
+          .delete();
+      }
+
+      const changed = toUpdate.filter((row) => row.changed);
+      for (const row of changed) {
+        await trx(this.tableName)
+          .where({ id: row.id, panjar_id: headerId })
+          .update({ ...row.data, updated_at: now });
+      }
+
+      let inserted: Record<string, unknown>[] = [];
+      if (toInsert.length) {
+        inserted = await trx(this.tableName)
+          .insert(await withUuidV7(trx, toInsert))
+          .returning('*');
+      }
+
+      if (toDelete.length || changed.length || inserted.length) {
+        const log = [
+          ...inserted.map((row) => ({ ...row, aksi: 'CREATE' })),
+          ...toUpdate.map((row) => ({
+            id: row.id,
+            panjar_id: headerId,
+            ...row.data,
+            aksi: row.changed ? 'UPDATE' : 'NO UPDATE',
+          })),
+          ...toDelete.map((row) => ({ ...row, aksi: 'DELETE' })),
+        ];
+        const first = incoming[0]?.data ?? toDelete[0];
+        await this.logTrailService.create(
+          {
+            namatabel: this.tableName,
+            postingdari: 'EDIT PANJAR MUATAN DETAIL',
+            idtrans: headerId,
+            nobuktitrans: String(first?.nobukti ?? headerId),
+            aksi: 'EDIT',
+            datajson: JSON.stringify(log),
+            modifiedby: String(first?.modifiedby ?? ''),
+          },
+          trx,
+        );
+      }
+
+      return {
+        inserted: inserted.length,
+        updated: changed.length,
+        deleted: toDelete.length,
+      };
+    } catch (error) {
+      if (error instanceof HttpException) throw error;
+      this.logger.error(
+        'Gagal menyimpan panjar muatan detail',
+        (error as Error)?.stack,
+      );
+      throw new InternalServerErrorException(
+        'GAGAL MENYIMPAN DATA PANJAR MUATAN DETAIL.',
+      );
+    }
+  }
+
+  /** Hapus seluruh detail satu panjar (dipakai saat header dihapus). */
+  async deleteByHeader(
+    headerId: string,
+    nobukti: string,
+    modifiedby: string,
+    trx: Knex.Transaction,
+  ): Promise<number> {
+    const rows: Record<string, unknown>[] = await trx(this.tableName)
+      .where('panjar_id', headerId)
+      .select('*');
+    if (!rows.length) return 0;
+
+    await trx(this.tableName).where('panjar_id', headerId).delete();
+    await this.logTrailService.create(
+      {
+        namatabel: this.tableName,
+        postingdari: 'DELETE PANJAR MUATAN DETAIL',
+        idtrans: headerId,
+        nobuktitrans: nobukti,
+        aksi: 'DELETE',
+        datajson: JSON.stringify(rows),
+        modifiedby,
+      },
+      trx,
+    );
+    return rows.length;
   }
 }

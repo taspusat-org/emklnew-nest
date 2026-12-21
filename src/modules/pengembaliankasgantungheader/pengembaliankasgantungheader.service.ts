@@ -1,216 +1,236 @@
 import {
+  BadRequestException,
+  ConflictException,
   HttpException,
-  HttpStatus,
   Injectable,
   InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
-import {
-  FindAllParams,
-  WriteOptions,
-} from 'src/common/interfaces/all.interface';
-import { RedisService } from 'src/common/redis/redis.service';
-import {
-  formatDateToSQL,
-  UtilsService,
-  calculateItemIndex,
-  getFetchedPages,
-  uuidV7,
-  escapeLike,
-} from 'src/utils/utils.service';
-import { numberToTerbilang } from 'src/utils/terbilang';
+import { Knex } from 'knex';
+import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { RunningNumberService } from '../running-number/running-number.service';
-import { PengembaliankasgantungdetailService } from '../pengembaliankasgantungdetail/pengembaliankasgantungdetail.service';
-import { PenerimaanheaderService } from '../penerimaanheader/penerimaanheader.service';
-import { PenerimaandetailService } from '../penerimaandetail/penerimaandetail.service';
-import { GlobalService } from '../global/global.service';
-import { LocksService } from '../locks/locks.service';
 import {
   EXCEL_FORMAT,
   ExportSheetDefinition,
 } from 'src/common/report/export-job.service';
+import { LocksService } from 'src/modules/locks/locks.service';
+import { PenerimaanheaderService } from 'src/modules/penerimaanheader/penerimaanheader.service';
+import {
+  PengembalianKasGantungDetailPayload,
+  PengembalianKasGantungDetailRow,
+  PengembaliankasgantungdetailService,
+} from 'src/modules/pengembaliankasgantungdetail/pengembaliankasgantungdetail.service';
+import { RunningNumberService } from 'src/modules/running-number/running-number.service';
+import { numberToTerbilang } from 'src/utils/terbilang';
+import {
+  calculateItemIndex,
+  formatDateToSQL,
+  getFetchedPages,
+  UtilsService,
+  uuidV7,
+  escapeLike,
+} from 'src/utils/utils.service';
+import {
+  CreatePengembaliankasgantungheaderDto,
+  kasgantungNobuktiOf,
+  normalizeNominal,
+} from './dto/create-pengembaliankasgantungheader.dto';
+import { UpdatePengembaliankasgantungheaderDto } from './dto/update-pengembaliankasgantungheader.dto';
+
+type Filters = Record<string, string | number | null | undefined>;
+
+/** Konteks grid yang ikut terkirim di body create/update ({...values, ...filters}). */
+interface GridContext {
+  search?: string;
+  filters?: Filters;
+  sortBy?: string;
+  sortDirection?: string;
+  limit?: number;
+}
+
+/** Satu baris grid header. Tanggal berupa teks. */
+export interface PengembalianKasGantungHeaderRow {
+  id: string;
+  nobukti: string;
+  tglbukti: string | null;
+  keterangan: string | null;
+  bank_id: string | null;
+  penerimaan_nobukti: string | null;
+  coakasmasuk: string | null;
+  relasi_id: string | null;
+  alatbayar_id: string | null;
+  statusformat: string | null;
+  info: string | null;
+  modifiedby: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  relasi_text: string | null;
+  bank_text: string | null;
+  coakasmasuk_text: string | null;
+  alatbayar_text: string | null;
+  link: string | null;
+}
+
+export interface PengembalianKasGantungHeaderListResult {
+  data: PengembalianKasGantungHeaderRow[];
+  type: 'json' | 'local';
+  total: number;
+  pagination: {
+    currentPage: number;
+    totalPages: number;
+    totalItems: number;
+    itemsPerPage: number;
+  };
+}
+
+interface GridWindow {
+  itemIndex: number;
+  pageNumber: number;
+  fetchedPages: number[];
+  pagedData: Record<number, PengembalianKasGantungHeaderRow[]>;
+}
+
+/** Kolom header yang diedit form. Kas/bank & COA kas masuk hanya saat create. */
+interface HeaderData {
+  tglbukti: string | null; // YYYY-MM-DD
+  keterangan: string | null;
+  relasi_id: string | null;
+  alatbayar_id: string | null;
+  modifiedby: string;
+}
+
+/** Satu kas gantung yang dikembalikan, sudah dinormalisasi. */
+interface DetailInput {
+  kasgantung_nobukti: string;
+  keterangan: string | null;
+  nominal: string; // '100000.00'
+}
+
+/** Format penomoran + coa lawan, diturunkan dari bank. */
+interface FormatPenerimaanGantung {
+  grp: string;
+  subgrp: string;
+  statusformat: string;
+  bankCoa: string | null;
+  postingdari: string | null;
+  coaKasGantung: string | null;
+}
+
+export interface CheckValidasiResult {
+  status: 'success' | 'failed';
+  message: string;
+}
+
+export interface PengembalianKasGantungExportHeader {
+  nobukti: string;
+  tglbukti: string | null;
+  keterangan: string | null;
+  penerimaan_nobukti: string | null;
+  relasi_text: string | null;
+  bank_text: string | null;
+  coakasmasuk_text: string | null;
+}
+
+/** Satu baris rincian export per bukti (buildExportBuktiQuery). */
+interface PengembalianKasGantungExportDetailRow {
+  nobukti: string;
+  kasgantung_nobukti: string;
+  kasgantung_tglbukti: string | null;
+  keterangan: string | null;
+  nominal: string | null;
+}
+
+type Issue = { path: (string | number)[]; message: string };
+
+/** Lama kunci edit, sama dengan LocksService.forceEdit (5 menit). */
+const LOCK_MINUTES = 5;
+
+const DEFAULT_SORT = 'nobukti';
+
+const MEMO_JSON = '(CASE WHEN memo IS JSON THEN memo::jsonb END)';
+
+/** Teks numeric pg ('1500', '-2.5', '100000.00') -> sen, tanpa float. */
+export const toCents = (value: unknown): bigint => {
+  const match = /^(-)?(\d+)(?:\.(\d+))?$/.exec(String(value ?? '0').trim());
+  if (!match) return 0n;
+  const frac = (match[3] ?? '').padEnd(2, '0').slice(0, 2);
+  const cents = BigInt(match[2]) * 100n + BigInt(frac);
+  return match[1] ? -cents : cents;
+};
+
+/** Sen -> '1,250,000.00' untuk pesan error. */
+export const formatCents = (cents: bigint): string => {
+  const negative = cents < 0n;
+  const abs = negative ? -cents : cents;
+  const int = (abs / 100n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  const frac = (abs % 100n).toString().padStart(2, '0');
+  return `${negative ? '-' : ''}${int}.${frac}`;
+};
 
 @Injectable()
 export class PengembaliankasgantungheaderService {
   private readonly logger = new Logger(
     PengembaliankasgantungheaderService.name,
   );
+  private readonly tableName = 'pengembaliankasgantungheader';
+  private readonly viewName = 'vpengembaliankasgantungheader';
+
+  private readonly TEXT_COLUMNS: readonly string[] = [
+    'nobukti',
+    'keterangan',
+    'relasi_text',
+    'bank_text',
+    'coakasmasuk_text',
+    'alatbayar_text',
+    'penerimaan_nobukti',
+    'modifiedby',
+  ];
+  /** Kolom tanggal, tampil 'DD-MM-YYYY'. */
+  private readonly DATE_COLUMNS: readonly string[] = ['tglbukti'];
+  private readonly DATETIME_COLUMNS: readonly string[] = [
+    'created_at',
+    'updated_at',
+  ];
+  /** Key filter kolom yang diterima dari grid. Key lain diabaikan (bukan 500). */
+  private readonly FILTER_COLUMNS: readonly string[] = [
+    ...this.TEXT_COLUMNS,
+    ...this.DATE_COLUMNS,
+    ...this.DATETIME_COLUMNS,
+  ];
+  /** sortBy berupa id diurutkan menurut namanya. */
+  private readonly SORT_ALIAS: Readonly<Record<string, string>> = {
+    relasi_id: 'relasi_text',
+    bank_id: 'bank_text',
+    alatbayar_id: 'alatbayar_text',
+    coakasmasuk: 'coakasmasuk_text',
+  };
+  private readonly SORTABLE: ReadonlySet<string> = new Set(this.FILTER_COLUMNS);
 
   constructor(
-    // Inject wrapper RedisService (BUKAN raw 'REDIS_CLIENT'): set/get/del cache
-    // jadi best-effort sehingga create/update tidak gagal 500 "Stream isn't
-    // writeable" saat Redis mati. Lihat pengeluaranheader.service.ts.
-    private readonly redisService: RedisService,
     private readonly utilsService: UtilsService,
+    private readonly locksService: LocksService,
     private readonly logTrailService: LogtrailService,
     private readonly runningNumberService: RunningNumberService,
     private readonly pengembaliankasgantungdetailService: PengembaliankasgantungdetailService,
     private readonly penerimaanheaderService: PenerimaanheaderService,
-    private readonly penerimaandetailService: PenerimaandetailService,
-    private readonly globalService: GlobalService,
-    private readonly locksService: LocksService,
   ) {}
 
-  private readonly tableName = 'pengembaliankasgantungheader';
-  private readonly viewName = 'vpengembaliankasgantungheader';
-
-  private readonly dateFields = ['tglbukti', 'created_at', 'updated_at'];
-
-  /** Kolom teks manusiawi yang di-uppercase; sisanya identifier, jangan disentuh. */
-  private readonly uppercaseFields = ['nobukti', 'keterangan'];
-
-  private buildInsertData(
-    uuid: string | undefined,
-    dto: any,
-  ): Record<string, any> {
-    return {
-      id: uuid ? uuid : dto.id ? String(dto.id) : null,
-      nobukti: dto.nobukti ? String(dto.nobukti).toUpperCase() : null,
-      tglbukti: dto.tglbukti ? formatDateToSQL(String(dto.tglbukti)) : null,
-      keterangan: dto.keterangan ? String(dto.keterangan).toUpperCase() : null,
-      bank_id: dto.bank_id ?? null,
-      penerimaan_nobukti: dto.penerimaan_nobukti ?? null,
-      coakasmasuk: dto.coakasmasuk ?? null,
-      relasi_id: dto.relasi_id ?? null,
-      alatbayar_id: dto.alatbayar_id ?? null,
-      statusformat: dto.statusformat ?? null,
-      info: dto.info ?? null,
-      modifiedby: dto.modifiedby ? String(dto.modifiedby).toUpperCase() : null,
-      created_at: dto.created_at || this.utilsService.getTime(),
-      updated_at: dto.updated_at || this.utilsService.getTime(),
-    };
-  }
-
   /**
-   * Rentang tanggal dan bank disaring DI DALAM
-   * vpengembaliankasgantungheader lewat `tas.pengembaliankasgantung_*`, bukan
-   * whereBetween di query luar: view memangkas header sebelum LEFT JOIN
-   * relasi/bank/akunpusat/alatbayar.
-   *
-   * Nilai kosong dikirim EKSPLISIT (bukan sekadar dilewati) supaya sisa GUC
-   * dari request sebelumnya di koneksi yang sama tidak ikut memangkas.
-   *
-   * Namanya ber-prefix `pengembaliankasgantung_` karena create/update di modul
-   * ini memanggil PenerimaanheaderService di transaksi yang SAMA, dan
-   * penerimaan memakai `tas.tgldari`/`tas.tglsampai`/`tas.bank_id` untuk
-   * gridnya sendiri.
-   *
-   * `set_config(..., true)` hanya hidup selama transaksi; jalur tanpa trx
-   * (report/export) menyaring per id/nobukti sendiri, jadi tidak terpengaruh.
+   * Sumber data grid/report/export: view `vpengembaliankasgantungheader`
+   * (header + nama relasi/bank/coa/alat bayar + link bukti penerimaan),
+   * migration `20261216000002_create_vpengembaliankasgantung.ts`. Dialiaskan
+   * `u`. Tulis tetap ke tabel.
    */
-  private async setPeriodSessionContext(
-    trx: any,
-    filters?: Record<string, any>,
-  ): Promise<void> {
-    const tglDari = filters?.tglDari
-      ? formatDateToSQL(String(filters.tglDari))
-      : null;
-    const tglSampai = filters?.tglSampai
-      ? formatDateToSQL(String(filters.tglSampai))
-      : null;
-
-    await trx.raw(
-      `SELECT set_config('tas.pengembaliankasgantung_tgldari', ?, true),
-              set_config('tas.pengembaliankasgantung_tglsampai', ?, true),
-              set_config('tas.pengembaliankasgantung_bank_id', ?, true)`,
-      [
-        tglDari ?? '',
-        tglSampai ?? '',
-        filters?.bank_id ? String(filters.bank_id) : '',
-      ],
-    );
+  private source(): string {
+    return `${this.viewName} as u`;
   }
 
-  private applyFilters(
-    qb: any,
-    filters: Record<string, any>,
-    search?: string,
-  ): void {
-    // tglDari/tglSampai/bank_id sudah diturunkan ke view lewat GUC; ikut
-    // disapu SEARCH hanya akan menghasilkan predikat ganda yang salah.
-    const excludeSearchKeys = ['tglDari', 'tglSampai', 'bank_id'];
-
-    const searchFields = Object.keys(filters || {}).filter(
-      (k) => !excludeSearchKeys.includes(k),
-    );
-
-    if (search && searchFields.length > 0) {
-      const sanitized = String(search).trim();
-      qb.where((query: any) => {
-        searchFields.forEach((field) => {
-          if (this.dateFields.includes(field)) {
-            query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-              field,
-              `%${escapeLike(sanitized)}%`,
-            ]);
-          } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
-          }
-        });
-      });
-    }
-
-    Object.entries(filters || {}).forEach(([key, rawValue]) => {
-      if (excludeSearchKeys.includes(key)) return;
-      if (rawValue === null || rawValue === undefined || rawValue === '')
-        return;
-
-      const sanitizedValue = String(rawValue);
-      if (this.dateFields.includes(key)) {
-        qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-          key,
-          `%${escapeLike(sanitizedValue)}%`,
-        ]);
-      } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
-      }
-    });
-  }
-
-  private resolvePositionOrder(
-    sortBy: string,
-    sortDirection: string,
-  ): { orderCol: string; dir: 'asc' | 'desc' } {
-    const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
-    // Tanpa fallback, create/update yang dipanggil bersarang (payloadnya
-    // tidak membawa sortBy) menghasilkan kolom 'u.undefined'.
-    return { orderCol: `u.${sortBy || 'nobukti'}`, dir };
-  }
-
-  private async resolvePosition(
-    trx: any,
-    id: string,
-    filters: Record<string, any>,
-    search: string | undefined,
-    sortBy: string,
-    sortDirection: string,
-  ): Promise<number> {
-    const { orderCol, dir } = this.resolvePositionOrder(sortBy, sortDirection);
-
-    const existingData = await trx(`${this.viewName} as u`)
-      .select({ posval: orderCol })
-      .where('u.id', id)
-      .modify((qb: any) => this.applyFilters(qb, filters, search))
-      .first();
-    if (!existingData || existingData.posval === null) return 1;
-
-    const resultposition = await trx(`${this.viewName} as u`)
-      .count('* as posisi')
-      .where(orderCol, dir === 'desc' ? '>=' : '<=', existingData.posval)
-      .modify((qb: any) => this.applyFilters(qb, filters, search))
-      .first();
-
-    const posisi = Number(resultposition?.posisi ?? 0);
-    return posisi > 0 ? posisi : 1;
-  }
-
-  private viewColumns(trx: any) {
+  private rowColumns(db: Knex): (string | Knex.Raw)[] {
     return [
       'u.id',
       'u.nobukti',
-      trx.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
+      db.raw("to_char(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
       'u.keterangan',
       'u.bank_id',
       'u.penerimaan_nobukti',
@@ -220,8 +240,8 @@ export class PengembaliankasgantungheaderService {
       'u.statusformat',
       'u.info',
       'u.modifiedby',
-      trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-      trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+      db.raw("to_char(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+      db.raw("to_char(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
       'u.relasi_text',
       'u.bank_text',
       'u.coakasmasuk_text',
@@ -230,797 +250,1117 @@ export class PengembaliankasgantungheaderService {
     ];
   }
 
-  private async buildPagedResult(
-    trx: any,
-    posisi: number,
-    totalItems: number,
-    limit: number,
-    sortBy: string,
-    sortDirection: string,
-    filters: Record<string, any>,
-    search: string | undefined,
-  ) {
-    const pageNumber = Math.ceil(posisi / limit);
-    const totalPages = Math.ceil(totalItems / limit);
-    const fetchedPages = getFetchedPages(pageNumber, totalPages);
+  private findRow(
+    id: string,
+    db: Knex,
+  ): Promise<PengembalianKasGantungHeaderRow | undefined> {
+    return db
+      .from(this.source())
+      .select(this.rowColumns(db))
+      .where('u.id', id)
+      .first();
+  }
 
+  /**
+   * Filter FilterGrid: periode `tglDari`/`tglSampai` (DD-MM-YYYY, rentang
+   * setengah terbuka [dari, sampai+1) supaya index tglbukti terpakai) dan
+   * `bank_id` (exact). Nilai tidak valid diabaikan.
+   */
+  private applyPeriode(qb: Knex.QueryBuilder, filters: Filters = {}): void {
+    const dari = formatDateToSQL(String(filters?.tglDari ?? ''));
+    const sampai = formatDateToSQL(String(filters?.tglSampai ?? ''));
+    if (dari) qb.andWhereRaw('u.tglbukti >= ?::date', [dari]);
+    if (sampai) qb.andWhereRaw('u.tglbukti < ?::date + 1', [sampai]);
+    const bankId = String(filters?.bank_id ?? '').trim();
+    if (bankId) qb.andWhere('u.bank_id', bankId);
+  }
+
+  /** Satu kondisi pencarian/filter untuk `key` (sudah lolos whitelist). */
+  private matchColumn(
+    qb: Knex.QueryBuilder,
+    key: string,
+    value: string,
+    mode: 'and' | 'or',
+  ): void {
+    const where = mode === 'and' ? 'andWhereRaw' : 'orWhereRaw';
+    if (this.DATE_COLUMNS.includes(key)) {
+      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [
+        key,
+        `%${escapeLike(value)}%`,
+      ]);
+    } else if (this.DATETIME_COLUMNS.includes(key)) {
+      qb[where]("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
+        key,
+        `%${escapeLike(value)}%`,
+      ]);
+    } else {
+      qb[where]('u.?? ilike ?', [key, `%${escapeLike(value)}%`]);
+    }
+  }
+
+  private applyFilters(
+    qb: Knex.QueryBuilder,
+    filters: Filters = {},
+    search?: string,
+  ): void {
+    this.applyPeriode(qb, filters);
+
+    const keys = Object.keys(filters ?? {}).filter((k) =>
+      this.FILTER_COLUMNS.includes(k),
+    );
+    const term = String(search ?? '').trim();
+
+    if (term && keys.length > 0) {
+      // Callback grup memakai `group`, bukan `qb`: statement yang ditambahkan
+      // ke qb dari dalam callback tidak ikut ter-compile.
+      qb.where((group) => {
+        keys.forEach((key) => this.matchColumn(group, key, term, 'or'));
+      });
+    }
+
+    keys.forEach((key) => {
+      const raw = filters?.[key];
+      if (raw === null || raw === undefined || raw === '') return;
+      this.matchColumn(qb, key, String(raw).trim(), 'and');
+    });
+  }
+
+  private resolveOrder(
+    sortBy?: string,
+    sortDirection?: string,
+  ): { col: string; dir: 'asc' | 'desc' } {
+    const dir = String(sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
+    const key = sortBy ?? DEFAULT_SORT;
+    const mapped = this.SORT_ALIAS[key] ?? key;
+    return { col: this.SORTABLE.has(mapped) ? mapped : DEFAULT_SORT, dir };
+  }
+
+  /** id sebagai pengurut kedua: OFFSET di PG tidak stabil bila kolom sort tidak unik. */
+  private applyOrder(
+    qb: Knex.QueryBuilder,
+    sortBy?: string,
+    sortDirection?: string,
+  ): void {
+    const { col, dir } = this.resolveOrder(sortBy, sortDirection);
+    qb.orderBy(`u.${col}`, dir).orderBy('u.id', dir);
+  }
+
+  // ─── Normalisasi payload ───────────────────────────────────────────────────
+
+  /** Id referensi opsional: kosong -> null, selain itu apa adanya (uuid text). */
+  private optionalId(value: unknown): string | null {
+    const text = String(value ?? '').trim();
+    return text ? text : null;
+  }
+
+  /** Nilai header yang disimpan; DTO sudah memvalidasi, pipe tidak mentransformasi. */
+  private toHeaderData(dto: CreatePengembaliankasgantungheaderDto): HeaderData {
+    const keterangan = String(dto.keterangan ?? '')
+      .trim()
+      .toUpperCase();
+    return {
+      tglbukti: formatDateToSQL(dto.tglbukti),
+      keterangan: keterangan || null,
+      relasi_id: this.optionalId(dto.relasi_id),
+      alatbayar_id: this.optionalId(dto.alatbayar_id),
+      modifiedby: dto.modifiedby ?? '',
+    };
+  }
+
+  private toDetailInputs(
+    dto: CreatePengembaliankasgantungheaderDto,
+  ): DetailInput[] {
+    return (dto.details ?? []).map((row) => {
+      const keterangan = String(row.keterangan ?? '')
+        .trim()
+        .toUpperCase();
+      return {
+        // Nomor bukti adalah kunci: disimpan apa adanya (tanpa ubah huruf).
+        kasgantung_nobukti: kasgantungNobuktiOf(row),
+        keterangan: keterangan || null,
+        nominal: normalizeNominal(row.nominal) as string,
+      };
+    });
+  }
+
+  // ─── Validasi ──────────────────────────────────────────────────────────────
+
+  /** Relasi & alat bayar (opsional) harus ada; error ditempel di field-nya. */
+  private async assertReferensiAda(
+    data: HeaderData,
+    trx: Knex.Transaction,
+  ): Promise<void> {
+    const issues: Issue[] = [];
+    if (
+      data.relasi_id &&
+      !(await trx('relasi').where('id', data.relasi_id).first('id'))
+    ) {
+      issues.push({
+        path: ['relasi_id'],
+        message: 'RELASI YANG DIPILIH TIDAK DITEMUKAN',
+      });
+    }
+    if (
+      data.alatbayar_id &&
+      !(await trx('alatbayar').where('id', data.alatbayar_id).first('id'))
+    ) {
+      issues.push({
+        path: ['alatbayar_id'],
+        message: 'ALAT BAYAR YANG DIPILIH TIDAK DITEMUKAN',
+      });
+    }
+    if (issues.length) throw new BadRequestException(issues);
+  }
+
+  /**
+   * Nominal tiap baris tidak boleh melebihi sisa kas gantungnya, yaitu total
+   * kas gantung dikurangi pengembalian di bukti LAIN (bukti ini dikecualikan
+   * saat update). Rumus sisanya sama dengan lookup kas gantung
+   * (KasgantungheaderService.getKasGantung). Baris kas gantung dikunci
+   * (FOR UPDATE) lebih dulu supaya dua pengembalian bersamaan atas kas gantung
+   * yang sama tidak sama-sama lolos.
+   */
+  private async assertSisaCukup(
+    rows: DetailInput[],
+    headerId: string | null,
+    trx: Knex.Transaction,
+  ): Promise<void> {
+    const nomor = [...new Set(rows.map((r) => r.kasgantung_nobukti))].sort();
+    if (!nomor.length) return;
+
+    const ada: string[] = (
+      await trx('kasgantungheader')
+        .select('nobukti')
+        .whereIn('nobukti', nomor)
+        .orderBy('nobukti')
+        .forUpdate()
+    ).map((row: { nobukti: string }) => String(row.nobukti));
+
+    const totals: { nobukti: string; total: string }[] = await trx(
+      'kasgantungdetail as kd',
+    )
+      .select('kd.nobukti', trx.raw('SUM(kd.nominal::numeric)::text AS total'))
+      .whereIn('kd.nobukti', nomor)
+      .groupBy('kd.nobukti');
+    const kembali: { kasgantung_nobukti: string; total: string }[] = await trx(
+      'pengembaliankasgantungdetail as p',
+    )
+      .select(
+        'p.kasgantung_nobukti',
+        trx.raw('SUM(p.nominal::numeric)::text AS total'),
+      )
+      .whereIn('p.kasgantung_nobukti', nomor)
+      .modify((qb) => {
+        if (headerId) qb.whereNot('p.pengembaliankasgantung_id', headerId);
+      })
+      .groupBy('p.kasgantung_nobukti');
+
+    const totalBy = new Map(totals.map((r) => [r.nobukti, toCents(r.total)]));
+    const kembaliBy = new Map(
+      kembali.map((r) => [r.kasgantung_nobukti, toCents(r.total)]),
+    );
+    const adaSet = new Set(ada);
+
+    const issues: Issue[] = [];
+    rows.forEach((row, index) => {
+      const key = row.kasgantung_nobukti;
+      if (!adaSet.has(key) || !totalBy.has(key)) {
+        issues.push({
+          path: ['details', index, 'kasgantung_nobukti'],
+          message: `KAS GANTUNG ${key} TIDAK DITEMUKAN`,
+        });
+        return;
+      }
+      const sisa = (totalBy.get(key) ?? 0n) - (kembaliBy.get(key) ?? 0n);
+      if (toCents(row.nominal) > sisa) {
+        issues.push({
+          path: ['details', index, 'nominal'],
+          message:
+            `NOMINAL KAS GANTUNG ${key} MELEBIHI SISA ` +
+            `(SISA ${formatCents(sisa < 0n ? 0n : sisa)})`,
+        });
+      }
+    });
+    if (issues.length) throw new BadRequestException(issues);
+  }
+
+  /**
+   * Format penomoran (bank.formatpenerimaangantung) + parameternya: MEMO =
+   * postingdari bukti penerimaan, COA = coa lawan (kas gantung) rincian
+   * penerimaan dan jurnalnya.
+   */
+  private async getFormatPenerimaanGantung(
+    bankId: string,
+    trx: Knex.Transaction,
+  ): Promise<FormatPenerimaanGantung> {
+    const bank = await trx('bank as b')
+      .select('b.coa', 'b.formatpenerimaangantung', 'p.grp', 'p.subgrp')
+      .leftJoin('parameter as p', 'p.id', 'b.formatpenerimaangantung')
+      .where('b.id', bankId)
+      .first();
+    if (!bank) {
+      throw new BadRequestException([
+        { path: ['bank_id'], message: 'KAS/BANK YANG DIPILIH TIDAK DITEMUKAN' },
+      ]);
+    }
+    if (!bank.formatpenerimaangantung || !bank.grp) {
+      throw new BadRequestException([
+        {
+          path: ['bank_id'],
+          message: 'FORMAT PENERIMAAN GANTUNG UNTUK BANK INI BELUM DIATUR',
+        },
+      ]);
+    }
+
+    const memo = await trx('parameter')
+      .select(
+        trx.raw(`JSON_VALUE(${MEMO_JSON}, '$.MEMO') AS memo_nama`),
+        trx.raw(`JSON_VALUE(${MEMO_JSON}, '$.COA') AS coa_nama`),
+      )
+      .where('id', bank.formatpenerimaangantung)
+      .first();
+
+    return {
+      grp: String(bank.grp),
+      subgrp: String(bank.subgrp),
+      statusformat: String(bank.formatpenerimaangantung),
+      bankCoa: bank.coa ? String(bank.coa) : null,
+      postingdari: memo?.memo_nama ?? null,
+      coaKasGantung: memo?.coa_nama ?? null,
+    };
+  }
+
+  private async getCabangId(trx: Knex.Transaction): Promise<string> {
+    const row = await trx('parameter')
+      .select(trx.raw(`JSON_VALUE(${MEMO_JSON}, '$.CABANG_ID') AS cabang_id`))
+      .where({ grp: 'CABANG', subgrp: 'CABANG' })
+      .first();
+    if (!row?.cabang_id) {
+      throw new InternalServerErrorException(
+        'PARAMETER CABANG BELUM DIATUR. HUBUNGI ADMIN.',
+      );
+    }
+    return String(row.cabang_id);
+  }
+
+  // ─── Penerimaan pasangan ───────────────────────────────────────────────────
+
+  /** Rincian penerimaan untuk satu kas gantung (coa lawan = coa kas gantung). */
+  private toPenerimaanDetail(
+    row: DetailInput,
+    nobukti: string,
+    coa: string | null,
+    modifiedby: string,
+  ) {
+    return {
+      coa,
+      keterangan: row.keterangan,
+      nominal: row.nominal,
+      pengembaliankasgantung_nobukti: nobukti,
+      modifiedby,
+    };
+  }
+
+  /**
+   * Tautkan setiap kas gantung ke rincian penerimaan pasangannya
+   * (`penerimaandetail_id`). Tautan lama dipertahankan bila barisnya masih
+   * ada; rincian yang baru dibuat PenerimaanheaderService tidak mengembalikan
+   * id-nya, jadi dicocokkan menurut isi (nominal + keterangan) di antara baris
+   * yang belum tertaut. Baris berisi sama saling tertukar pun tetap benar:
+   * coa, nominal, dan keterangannya identik.
+   */
+  private async pairPenerimaanDetails(
+    rows: DetailInput[],
+    linked: (string | null)[],
+    penerimaanId: string,
+    trx: Knex.Transaction,
+  ): Promise<(string | null)[]> {
+    const penerimaanRows: {
+      id: string;
+      keterangan: string | null;
+      nominal: string;
+    }[] = await trx('penerimaandetail')
+      .select('id', 'keterangan', trx.raw('nominal::text AS nominal'))
+      .where('penerimaan_id', penerimaanId)
+      .orderBy('id');
+
+    const claimed = new Set(linked.filter((id): id is string => !!id));
+    const pick = (match: (r: (typeof penerimaanRows)[number]) => boolean) => {
+      const found = penerimaanRows.find(
+        (r) => !claimed.has(String(r.id)) && match(r),
+      );
+      if (found) claimed.add(String(found.id));
+      return found ? String(found.id) : null;
+    };
+
+    return rows.map((row, index) => {
+      if (linked[index]) return linked[index];
+      const nominal = toCents(row.nominal);
+      return (
+        pick(
+          (r) =>
+            toCents(r.nominal) === nominal &&
+            (r.keterangan ?? null) === (row.keterangan ?? null),
+        ) ?? pick((r) => toCents(r.nominal) === nominal)
+      );
+    });
+  }
+
+  // ─── Lock edit ─────────────────────────────────────────────────────────────
+
+  /** Kunci edit milik pengguna LAIN yang belum kedaluwarsa (5 menit). */
+  private activeLockByOther(
+    table: string,
+    id: string,
+    username: string,
+    db: Knex,
+  ): Promise<{ editing_by: string } | undefined> {
+    // Kedaluwarsa dihitung di DB (editing_at timestamptz vs now()), bebas
+    // dari zona waktu server aplikasi.
+    return db('locks')
+      .select('editing_by')
+      .where({ table, tableid: id })
+      .whereNot('editing_by', username)
+      .whereRaw(`editing_at > now() - interval '${LOCK_MINUTES} minutes'`)
+      .first();
+  }
+
+  private async assertTidakDikunci(
+    table: string,
+    id: string,
+    username: string,
+    db: Knex,
+  ): Promise<void> {
+    const lock = await this.activeLockByOther(table, id, username, db);
+    if (lock) {
+      const what = table === this.tableName ? 'DATA' : 'BUKTI PENERIMAANNYA';
+      throw new ConflictException(
+        `${what} SEDANG DIEDIT OLEH ${String(lock.editing_by).toUpperCase()}. ` +
+          `COBA LAGI DALAM ${LOCK_MINUTES} MENIT.`,
+      );
+    }
+  }
+
+  /**
+   * Validasi sebelum EDIT/DELETE dibuka di frontend.
+   * - EDIT  : ambil kunci edit (LocksService.forceEdit, 5 menit).
+   * - DELETE: tolak bila sedang dikunci pengguna lain.
+   */
+  async checkValidasi(
+    aksi: string,
+    id: string,
+    username: string,
+    trx: Knex.Transaction,
+  ): Promise<CheckValidasiResult> {
+    try {
+      const exists = await trx(this.tableName).where('id', id).first('id');
+      if (!exists) {
+        return {
+          status: 'failed',
+          message: 'DATA PENGEMBALIAN KAS GANTUNG TIDAK DITEMUKAN.',
+        };
+      }
+
+      if (aksi === 'EDIT') {
+        // locks.tableid bertipe text; signature LocksService lama memakai number.
+        const result = await this.locksService.forceEdit(
+          this.tableName,
+          id as unknown as number,
+          username,
+          trx,
+        );
+        return {
+          status: result?.status === 'success' ? 'success' : 'failed',
+          message: String(result?.message ?? ''),
+        };
+      }
+
+      if (aksi === 'DELETE') {
+        const lock = await this.activeLockByOther(
+          this.tableName,
+          id,
+          username,
+          trx,
+        );
+        return lock
+          ? {
+              status: 'failed',
+              message: `DATA SEDANG DIEDIT OLEH ${String(lock.editing_by).toUpperCase()}.`,
+            }
+          : { status: 'success', message: 'Data aman untuk dihapus.' };
+      }
+
+      return { status: 'failed', message: 'AKSI TIDAK DIKENAL.' };
+    } catch (error) {
+      throw this.toHttpError(
+        error,
+        'GAGAL MEMERIKSA DATA PENGEMBALIAN KAS GANTUNG.',
+        'simpan',
+      );
+    }
+  }
+
+  // ─── Error ─────────────────────────────────────────────────────────────────
+
+  /**
+   * Error PG -> HTTP. 23505 = nomor bukti kembar (race running number antar
+   * request); 23503 saat simpan = referensi tidak ada, saat hapus = masih
+   * dipakai data lain.
+   */
+  private toHttpError(
+    error: unknown,
+    fallback: string,
+    aksi: 'simpan' | 'hapus',
+  ): HttpException {
+    if (error instanceof HttpException) return error;
+    const { code } = (error ?? {}) as { code?: string };
+    if (code === '23505') {
+      return new ConflictException(
+        'NOMOR BUKTI SUDAH DIPAKAI TRANSAKSI LAIN. SILAKAN SIMPAN ULANG.',
+      );
+    }
+    if (code === '23503') {
+      return aksi === 'hapus'
+        ? new ConflictException(
+            'DATA TIDAK DAPAT DIHAPUS KARENA MASIH DIGUNAKAN PADA DATA LAIN.',
+          )
+        : new BadRequestException(
+            'DATA REFERENSI YANG DIPILIH TIDAK DITEMUKAN.',
+          );
+    }
+    this.logger.error(fallback, (error as Error)?.stack);
+    return new InternalServerErrorException(fallback);
+  }
+
+  // ─── Posisi grid ───────────────────────────────────────────────────────────
+
+  /**
+   * Posisi baris `id` pada urutan & filter grid, lalu jendela 5 halaman di
+   * sekitarnya. row_number() memakai ORDER BY yang sama dengan findAll, jadi
+   * tie dan NULL diperlakukan identik tanpa kasus khusus.
+   */
+  private async buildGridWindow(
+    id: string,
+    ctx: GridContext,
+    db: Knex,
+  ): Promise<GridWindow> {
+    const limit = Number(ctx.limit) > 0 ? Number(ctx.limit) : 50;
+    const filters = ctx.filters ?? {};
+    const search = ctx.search ?? '';
+    const { col, dir } = this.resolveOrder(ctx.sortBy, ctx.sortDirection);
+
+    const totalRow = await db
+      .from(this.source())
+      .count('u.id as total')
+      .modify((qb) => this.applyFilters(qb, filters, search))
+      .first();
+    const totalItems = Number(totalRow?.total ?? 0);
+
+    // `dir` berasal dari whitelist ('asc' | 'desc'), aman diinterpolasi.
+    const ranked = db
+      .from(this.source())
+      .select(
+        'u.id',
+        db.raw(
+          `row_number() over (order by u.?? ${dir}, u.id ${dir}) as posisi`,
+          [col],
+        ),
+      )
+      .modify((qb) => this.applyFilters(qb, filters, search))
+      .as('x');
+    const rankRow: { posisi?: string | number } | undefined = await db
+      .from(ranked)
+      .select('x.posisi')
+      .where('x.id', id)
+      .first();
+    // Baris tidak lolos filter aktif (mis. tglbukti di luar periode) -> halaman 1.
+    const posisi = Number(rankRow?.posisi ?? 1);
+
+    const pageNumber = Math.max(1, Math.ceil(posisi / limit));
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+    const fetchedPages = getFetchedPages(pageNumber, totalPages);
     const startPage = fetchedPages[0];
     const endPage = fetchedPages[fetchedPages.length - 1];
-    const customOffset = (startPage - 1) * limit;
-    const totalDataNeeded = (endPage - startPage + 1) * limit;
 
     const result = await this.findAll(
       {
-        search: search || '',
-        filters: filters || {},
-        pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-        sort: { sortBy, sortDirection: sortDirection as 'asc' | 'desc' },
+        search,
+        filters: filters as Record<string, string | number>,
+        pagination: {
+          page: startPage,
+          limit: (endPage - startPage + 1) * limit,
+          customOffset: (startPage - 1) * limit,
+        },
+        sort: { sortBy: ctx.sortBy ?? DEFAULT_SORT, sortDirection: dir },
         isLookUp: false,
         useCustomOffset: true,
       },
-      trx,
+      db,
     );
-
-    const allFetchedData = result?.data ?? [];
-    const pagedData: Record<number, any[]> = {};
-    let dataIndex = 0;
-    fetchedPages.forEach((pageNum) => {
-      pagedData[pageNum] = allFetchedData.slice(dataIndex, dataIndex + limit);
-      dataIndex += limit;
+    const rows = result.data;
+    const pagedData: Record<number, PengembalianKasGantungHeaderRow[]> = {};
+    fetchedPages.forEach((p, i) => {
+      pagedData[p] = rows.slice(i * limit, (i + 1) * limit);
     });
-
-    const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
-
-    await this.redisService.set(
-      `${this.tableName}-page-${pageNumber}`,
-      JSON.stringify(allFetchedData),
-    );
+    const { zeroBasedIndex } = calculateItemIndex(posisi, fetchedPages, limit);
 
     return {
-      itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
+      itemIndex: Math.max(0, zeroBasedIndex),
       pageNumber,
       fetchedPages,
       pagedData,
     };
   }
 
-  /**
-   * Format penerimaan gantung + parameternya, diturunkan dari bank yang dipilih.
-   * Dipakai create() untuk menomori bukti dan update() untuk mengetahui coa
-   * lawan yang dipakai rincian penerimaannya.
-   */
-  private async resolveFormatPenerimaanGantung(trx: any, bankId: any) {
-    const memoExpr = '(CASE WHEN memo IS JSON THEN memo::jsonb END)'; // penting: TEXT/NTEXT -> text
-
-    const format = await trx('bank as b')
-      .select('p.grp', 'p.subgrp', 'b.formatpenerimaangantung', 'b.coa')
-      .leftJoin('parameter as p', 'p.id', 'b.formatpenerimaangantung')
-      .where('b.id', bankId)
-      .first();
-
-    if (!format?.formatpenerimaangantung) {
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.BAD_REQUEST,
-          message: 'FORMAT PENERIMAAN GANTUNG UNTUK BANK INI BELUM DIATUR',
-          error: 'Bad Request',
-        },
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-
-    const parameter = await trx('parameter')
-      .select(
-        'grp',
-        'subgrp',
-        trx.raw(`JSON_VALUE(${memoExpr}, '$.MEMO') AS memo_nama`),
-        trx.raw(`JSON_VALUE(${memoExpr}, '$.COA') AS coa_nama`),
-      )
-      .where('id', format.formatpenerimaangantung)
-      .first();
-
-    if (!parameter) {
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.BAD_REQUEST,
-          message: 'PARAMETER FORMAT PENERIMAAN GANTUNG TIDAK DITEMUKAN',
-          error: 'Bad Request',
-        },
-        HttpStatus.BAD_REQUEST,
-      );
-    }
-
-    return { format, parameter };
-  }
+  // ─── CRUD ──────────────────────────────────────────────────────────────────
 
   /**
-   * Rincian yang dikirim grid berasal dari lookup KAS GANTUNG, jadi `id`-nya
-   * adalah id kas gantung — bukan id pengembaliankasgantungdetail. Id detail
-   * yang sebenarnya (berikut tautannya ke penerimaandetail) dipulihkan dengan
-   * mencocokkan nomor bukti kas gantungnya.
+   * Simpan pengembalian beserta bukti penerimaan pasangannya (dan jurnalnya,
+   * lewat PenerimaanheaderService) dalam satu transaksi.
    */
-  private async mapExistingDetails(trx: any, headerId: string) {
-    const rows = await trx('pengembaliankasgantungdetail')
-      .select('id', 'kasgantung_nobukti', 'penerimaandetail_id')
-      .where('pengembaliankasgantung_id', headerId);
-
-    return new Map<string, any>(
-      rows.map((row: any) => [String(row.kasgantung_nobukti), row]),
-    );
-  }
-
-  async create(data: any, trx: any, options: WriteOptions = {}) {
-    const { withGridPosition = true } = options;
+  async create(
+    dto: CreatePengembaliankasgantungheaderDto & GridContext,
+    trx: Knex.Transaction,
+  ): Promise<GridWindow & { newItem: PengembalianKasGantungHeaderRow }> {
     try {
-      // 1. Pisahkan properti non-insert (pagination, search, kolom tampilan)
-      //    dari payload utama.
-      const {
-        sortBy,
-        sortDirection,
-        filters,
-        search,
-        page,
-        limit,
-        isreload,
-        relasi_nama,
-        bank_nama,
-        coakasmasuk_nama,
-        alatbayar_nama,
-        relasi_text,
-        bank_text,
-        coakasmasuk_text,
-        alatbayar_text,
-        link,
-        details,
-        ...dto
-      } = data;
+      const data = this.toHeaderData(dto);
+      const bankId = String(dto.bank_id).trim();
+      const rows = this.toDetailInputs(dto);
 
-      if (!details || details.length === 0) {
-        throw new HttpException(
-          {
-            statusCode: HttpStatus.BAD_REQUEST,
-            message: 'Detail pengembalian kas gantung tidak boleh kosong',
-            error: 'Bad Request',
-          },
-          HttpStatus.BAD_REQUEST,
-        );
-      }
+      await this.assertReferensiAda(data, trx);
+      const format = await this.getFormatPenerimaanGantung(bankId, trx);
+      await this.assertSisaCukup(rows, null, trx);
 
-      const uuid = await uuidV7(trx);
-      dto.tglbukti = formatDateToSQL(String(dto?.tglbukti));
-
-      // 2. Format penerimaan gantung + cabang untuk penomoran bukti.
-      const memoExpr = '(CASE WHEN memo IS JSON THEN memo::jsonb END)';
-      const parameterCabang = await trx('parameter')
-        .select(trx.raw(`JSON_VALUE(${memoExpr}, '$.CABANG_ID') AS cabang_id`))
-        .where('grp', 'CABANG')
-        .andWhere('subgrp', 'CABANG')
-        .first();
-
-      const { format, parameter } = await this.resolveFormatPenerimaanGantung(
-        trx,
-        dto.bank_id,
-      );
-
-      const nomorBukti = await this.runningNumberService.generateRunningNumber(
+      const nobukti = await this.runningNumberService.generateRunningNumber(
         trx,
         format.grp,
         format.subgrp,
         this.tableName,
-        dto.tglbukti,
-        parameterCabang?.cabang_id,
+        String(data.tglbukti),
+        await this.getCabangId(trx),
       );
-      dto.nobukti = nomorBukti;
-      dto.statusformat = format.formatpenerimaangantung;
+      // COA kas masuk dari form; bila kosong, coa bank (sama dengan penerimaan).
+      const coakasmasuk = this.optionalId(dto.coakasmasuk) ?? format.bankCoa;
 
-      // 3. Bukti penerimaan pasangannya dibuat lebih dulu supaya nomornya bisa
-      //    disimpan di header ini. withGridPosition dimatikan: grid penerimaan
-      //    tidak sedang menunggu hasil simpan ini.
-      const insertPenerimaan = await this.penerimaanheaderService.create(
+      // Bukti penerimaan dibuat lebih dulu supaya nomornya bisa disimpan di
+      // header ini. withGridPosition dimatikan: grid penerimaan tidak sedang
+      // menunggu hasil simpan ini.
+      const penerimaan = await this.penerimaanheaderService.create(
         {
-          tglbukti: dto.tglbukti,
-          keterangan: dto.keterangan,
-          bank_id: dto.bank_id,
-          relasi_id: dto.relasi_id,
-          alatbayar_id: dto.alatbayar_id,
-          postingdari: parameter.memo_nama,
-          coakasmasuk: dto.coakasmasuk,
+          tglbukti: data.tglbukti,
+          keterangan: data.keterangan,
+          bank_id: bankId,
+          relasi_id: data.relasi_id,
+          alatbayar_id: data.alatbayar_id,
+          postingdari: format.postingdari,
+          coakasmasuk,
           modifiedby: data.modifiedby,
-          details: details.map((detail: any) => ({
-            ...detail,
+          details: rows.map((row) => ({
             id: '0',
-            coa: parameter.coa_nama,
-            pengembaliankasgantung_nobukti: nomorBukti,
-            modifiedby: data.modifiedby,
+            ...this.toPenerimaanDetail(
+              row,
+              nobukti,
+              format.coaKasGantung,
+              data.modifiedby,
+            ),
           })),
         },
         trx,
         { withGridPosition: false },
       );
-      dto.penerimaan_nobukti = insertPenerimaan.newItem.nobukti;
-
-      // 4. INSERT HEADER. insertPayload sudah membawa uuid dari langkah 1;
-      //    membungkusnya lagi dengan withUuidV7 akan menimpanya dengan uuid
-      //    baru, sehingga id yang dipakai menghitung posisi grid di bawah bukan
-      //    id yang benar-benar tersimpan.
-      const insertPayload = this.buildInsertData(uuid, dto);
-      const insertedItems = await trx(this.tableName)
-        .insert(insertPayload)
-        .returning('*');
-      const newItem = insertedItems[0];
-
-      // 5. INSERT DETAIL. `detail.nobukti` yang dikirim grid adalah nomor bukti
-      //    KAS GANTUNG-nya, jadi dipindahkan ke kasgantung_nobukti dan nobukti
-      //    diisi nomor bukti pengembalian ini.
-      const penerimaanDetailRows = insertPenerimaan.dataDetail?.data ?? [];
-      const detailsWithNobukti = details.map((detail: any, index: number) => ({
-        id: '0',
-        nobukti: nomorBukti,
-        kasgantung_nobukti: detail.kasgantung_nobukti ?? detail.nobukti,
-        keterangan: detail.keterangan ?? null,
-        nominal: detail.nominal ?? null,
-        info: detail.info ?? null,
-        modifiedby: data.modifiedby,
-        penerimaandetail_id: penerimaanDetailRows[index]?.id ?? null,
-      }));
-      await this.pengembaliankasgantungdetailService.create(
-        detailsWithNobukti,
-        newItem.id,
-        trx,
-      );
-
-      // 6. Posisi/pagination hanya dipakai grid pengembalian kas gantung untuk
-      //    memfokuskan baris baru. Pemanggilan bersarang mematikannya lewat
-      //    withGridPosition. Tetap dibungkus try/catch: header + detail sudah
-      //    tersimpan, jadi gagal menghitung posisi tidak boleh me-rollback
-      //    simpan yang berhasil.
-      let paged: Awaited<ReturnType<typeof this.buildPagedResult>> = {
-        itemIndex: 0,
-        pageNumber: 1,
-        fetchedPages: [1],
-        pagedData: {},
+      const penerimaanHeader = penerimaan.newItem as {
+        id: string;
+        nobukti: string;
       };
-      if (withGridPosition) {
-        try {
-          await this.setPeriodSessionContext(trx, filters);
 
-          const totalRecords = await trx(`${this.viewName} as u`)
-            .count('u.id as total')
-            .modify((qb: any) => this.applyFilters(qb, filters, search))
-            .first();
-          const totalItems = Number(totalRecords?.total ?? 0);
+      const id = await uuidV7(trx);
+      const now = this.utilsService.getTime();
+      await trx(this.tableName).insert({
+        id,
+        nobukti,
+        ...data,
+        bank_id: bankId,
+        coakasmasuk,
+        penerimaan_nobukti: penerimaanHeader.nobukti,
+        statusformat: format.statusformat,
+        created_at: now,
+        updated_at: now,
+      });
 
-          const posisi = await this.resolvePosition(
-            trx,
-            newItem.id,
-            filters,
-            search,
-            sortBy,
-            sortDirection,
-          );
-
-          paged = await this.buildPagedResult(
-            trx,
-            posisi,
-            totalItems,
-            Number(limit) > 0 ? Number(limit) : 10,
-            sortBy,
-            sortDirection,
-            filters,
-            search,
-          );
-        } catch (error) {
-          this.logger.warn(
-            `Gagal menghitung posisi grid pengembalian kas gantung: ${error?.message}`,
-          );
-        }
-      }
-
-      const dataDetail = await this.pengembaliankasgantungdetailService.findAll(
-        { filters: { nobukti: newItem.nobukti } },
+      const penerimaandetailIds = await this.pairPenerimaanDetails(
+        rows,
+        rows.map(() => null),
+        String(penerimaanHeader.id),
         trx,
       );
+      await this.pengembaliankasgantungdetailService.create(
+        this.toDetailPayload(rows, penerimaandetailIds, nobukti, data),
+        id,
+        trx,
+      );
+
+      const newItem = (await this.findRow(
+        id,
+        trx,
+      )) as PengembalianKasGantungHeaderRow;
+      const grid = await this.buildGridWindow(id, dto, trx);
 
       await this.logTrailService.create(
         {
           namatabel: this.tableName,
-          postingdari: 'ADD PENGEMBALIAN KAS GANTUNG HEADER',
-          idtrans: newItem.id,
-          nobuktitrans: newItem.nobukti,
+          postingdari: 'ADD PENGEMBALIAN KAS GANTUNG',
+          idtrans: id,
+          nobuktitrans: nobukti,
           aksi: 'ADD',
           datajson: JSON.stringify(newItem),
-          modifiedby: newItem.modifiedby,
+          modifiedby: data.modifiedby,
         },
         trx,
       );
-
-      return { newItem, ...paged, dataDetail };
+      return { newItem, ...grid };
     } catch (error) {
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: error.message || 'Internal server error',
-          error: 'Internal Server Error',
-        },
-        HttpStatus.INTERNAL_SERVER_ERROR,
+      throw this.toHttpError(
+        error,
+        'GAGAL MENYIMPAN DATA PENGEMBALIAN KAS GANTUNG.',
+        'simpan',
       );
     }
   }
 
+  private toDetailPayload(
+    rows: DetailInput[],
+    penerimaandetailIds: (string | null)[],
+    nobukti: string,
+    data: HeaderData,
+  ): PengembalianKasGantungDetailPayload[] {
+    return rows.map((row, index) => ({
+      nobukti,
+      kasgantung_nobukti: row.kasgantung_nobukti,
+      keterangan: row.keterangan,
+      nominal: row.nominal,
+      penerimaandetail_id: penerimaandetailIds[index] ?? null,
+      modifiedby: data.modifiedby,
+    }));
+  }
+
   async findAll(
-    {
-      search,
-      filters,
-      pagination,
-      sort,
-      isLookUp,
-      useCustomOffset,
-    }: FindAllParams,
-    trx: any,
-  ) {
+    params: FindAllParams,
+    db: Knex,
+  ): Promise<PengembalianKasGantungHeaderListResult> {
+    const { search, filters, pagination, sort, isLookUp, useCustomOffset } =
+      params;
     try {
-      const { page = 1, customOffset } = pagination ?? {};
-      let limit = pagination?.limit ?? 0;
+      const page = Number(pagination?.page) || 1;
+      const requestedLimit = Number(pagination?.limit) || 0; // 0 = tanpa limit
 
-      const sortBy = sort?.sortBy || 'nobukti';
-      const sortDirection =
-        sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
-      const safeFilters = filters || {};
-
-      await this.setPeriodSessionContext(trx, safeFilters);
-
-      const countResult = await trx(`${this.viewName} as u`)
+      const countRow = await db
+        .from(this.source())
         .count('u.id as total')
-        .modify((qb: any) => this.applyFilters(qb, safeFilters, search))
+        .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
-      const total = Number(countResult?.total ?? 0);
+      const total = Number(countRow?.total ?? 0);
 
-      if (isLookUp) {
-        if (total > 500) {
-          return {
-            data: [],
-            type: 'json',
-            total,
-            pagination: {
-              currentPage: 1,
-              totalPages: 0,
-              totalItems: total,
-              itemsPerPage: 0,
-            },
-          };
-        }
-        limit = 0;
+      // LookUp pindah ke mode endpoint bila data terlalu besar untuk Redux.
+      if (isLookUp && total > 500) {
+        return {
+          data: [],
+          type: 'json',
+          total,
+          pagination: {
+            currentPage: 1,
+            totalPages: 0,
+            totalItems: total,
+            itemsPerPage: 0,
+          },
+        };
       }
 
-      const query = trx(`${this.viewName} as u`).select(this.viewColumns(trx));
-      query.modify((qb: any) => this.applyFilters(qb, safeFilters, search));
+      const limit = isLookUp ? 0 : requestedLimit;
 
-      const { orderCol } = this.resolvePositionOrder(sortBy, sortDirection);
-      query.orderBy(orderCol, sortDirection);
-      // Urutan HARUS deterministik: tanpa tiebreaker, offset/limit bisa
-      // memulangkan baris yang sama di dua halaman berbeda saat grid menggeser
-      // window.
-      if (sortBy !== 'id') {
-        query.orderBy('u.id', 'asc');
-      }
-
-      // buildPagedResult mengambil BEBERAPA halaman sekaligus (limit =
-      // totalDataNeeded) tapi offsetnya harus tetap dihitung per ukuran halaman.
-      // Tanpa cabang customOffset, offset jadi (startPage-1)*totalDataNeeded —
-      // melewati akhir data begitu startPage > 1, dan window pasca-simpan pulang
-      // kosong.
-      const offset =
-        useCustomOffset === true && customOffset !== undefined
-          ? customOffset
-          : (page - 1) * limit;
+      const query = db
+        .from(this.source())
+        .select(this.rowColumns(db))
+        .modify((qb) => this.applyFilters(qb, filters, search))
+        .modify((qb) => this.applyOrder(qb, sort?.sortBy, sort?.sortDirection));
 
       if (limit > 0) {
+        const offset =
+          useCustomOffset && pagination?.customOffset !== undefined
+            ? pagination.customOffset
+            : (page - 1) * limit;
         query.offset(offset).limit(limit);
       }
 
-      const data = await query;
-      const totalPages = limit > 0 ? Math.ceil(total / limit) : 1;
-      const responseType = total > 500 ? 'json' : 'local';
-
+      const data: PengembalianKasGantungHeaderRow[] = await query;
       return {
         data,
-        type: responseType,
+        type: total > 500 ? 'json' : 'local',
         total,
         pagination: {
-          currentPage: Number(page),
-          totalPages,
+          currentPage: page,
+          totalPages: limit > 0 ? Math.ceil(total / limit) : 1,
           totalItems: total,
           itemsPerPage: limit,
         },
       };
     } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
+      this.logger.error(
+        'Gagal mengambil data pengembalian kas gantung',
+        (error as Error)?.stack,
+      );
+      throw new InternalServerErrorException(
+        'GAGAL MENGAMBIL DATA PENGEMBALIAN KAS GANTUNG.',
+      );
     }
   }
 
-  async findOne(id: string, trx: any) {
+  /** Satu bukti: header + seluruh rinciannya (urutan input). */
+  async findOne(
+    id: string,
+    db: Knex,
+  ): Promise<{
+    data: PengembalianKasGantungHeaderRow;
+    details: PengembalianKasGantungDetailRow[];
+  }> {
     try {
-      const data = await trx(`${this.viewName} as u`)
-        .select(this.viewColumns(trx))
-        .where('u.id', id);
-
-      return {
-        data: data,
-      };
-    } catch (error) {
-      console.error('Error fetching data:', error);
-      throw new Error('Failed to fetch data');
-    }
-  }
-
-  async update(id: any, data: any, trx: any, options: WriteOptions = {}) {
-    const { withGridPosition = true } = options;
-    try {
-      const {
-        sortBy,
-        sortDirection,
-        filters,
-        search,
-        page,
-        limit,
-        isreload,
-        relasi_nama,
-        bank_nama,
-        coakasmasuk_nama,
-        alatbayar_nama,
-        relasi_text,
-        bank_text,
-        coakasmasuk_text,
-        alatbayar_text,
-        link,
-        details,
-        // Kolom turunan: nobukti dari running number, penerimaan_nobukti &
-        // statusformat dari format penerimaan gantung. Form mengirimnya balik
-        // sebagai read-only, dan kalau ikut di-UPDATE satu payload yang tidak
-        // membawanya akan MENGOSONGKAN tautan ke bukti penerimaannya.
-        nobukti,
-        penerimaan_nobukti,
-        statusformat,
-        ...insertData
-      } = data;
-
-      if (!details || details.length === 0) {
-        throw new HttpException(
-          {
-            statusCode: HttpStatus.BAD_REQUEST,
-            message: 'Detail pengembalian kas gantung tidak boleh kosong',
-            error: 'Bad Request',
-          },
-          HttpStatus.BAD_REQUEST,
-        );
-      }
-
-      insertData.tglbukti = formatDateToSQL(String(data?.tglbukti));
-
-      // Uppercase HANYA kolom teks manusiawi. Sisanya (id, *_id, status*, dan
-      // kolom FK lain) adalah identifier: mayoritas id master kini uuid v7
-      // HURUF KECIL, jadi blanket uppercase menulis id yang tidak ada. Tanpa
-      // FK, Postgres menerimanya diam-diam sehingga lookup tampil kosong dan
-      // perubahan terlihat "tidak tersimpan".
-      this.uppercaseFields.forEach((field) => {
-        if (typeof insertData[field] === 'string') {
-          insertData[field] = insertData[field].toUpperCase();
-        }
-      });
-
-      const existingData = await trx(this.tableName).where('id', id).first();
-      if (!existingData) {
+      const header = await this.findRow(id, db);
+      if (!header) {
         throw new NotFoundException(
-          `Pengembalian kas gantung dengan id ${id} tidak ditemukan`,
+          'DATA PENGEMBALIAN KAS GANTUNG TIDAK DITEMUKAN.',
         );
       }
 
-      const { parameter } = await this.resolveFormatPenerimaanGantung(
-        trx,
-        insertData.bank_id,
-      );
-
-      const hasChanges = this.utilsService.hasChanges(insertData, existingData);
-      if (hasChanges) {
-        insertData.updated_at = this.utilsService.getTime();
-        await trx(this.tableName).where('id', id).update(insertData);
-      }
-
-      // Id detail yang sebenarnya dipulihkan lewat nomor bukti kas gantungnya —
-      // grid mengirim id baris lookup kas gantung, bukan id detail.
-      const existingByKasgantung = await this.mapExistingDetails(trx, id);
-      const resolveKasgantungNobukti = (detail: any) =>
-        String(detail.kasgantung_nobukti ?? detail.nobukti ?? '');
-
-      // Rincian penerimaan pasangannya: baris lama memakai id penerimaandetail
-      // yang sudah tercatat, baris baru dikirim sebagai '0'.
-      const penerimaanData = await trx('penerimaanheader')
-        .where('nobukti', existingData.penerimaan_nobukti)
-        .first();
-
-      if (penerimaanData) {
-        const detailPenerimaan = details.map((detail: any) => {
-          const existing = existingByKasgantung.get(
-            resolveKasgantungNobukti(detail),
-          );
-
-          return {
-            id: existing?.penerimaandetail_id ?? '0',
-            penerimaandetail_id: existing?.penerimaandetail_id ?? '0',
-            coa: parameter.coa_nama,
-            keterangan: detail.keterangan ?? null,
-            nominal: detail.nominal ?? null,
-            info: detail.info ?? null,
-            pengembaliankasgantung_nobukti: existingData.nobukti,
-            modifiedby: data.modifiedby,
-          };
-        });
-
-        await this.penerimaanheaderService.update(
-          penerimaanData.id,
+      const { data: details } =
+        await this.pengembaliankasgantungdetailService.findAll(
+          header.nobukti,
           {
-            // Ikut tanggal HASIL EDIT, bukan tanggal lama: penerimaan dan
-            // jurnal umum yang dibangun darinya harus setanggal dengan bukti
-            // pengembaliannya.
-            tglbukti: insertData.tglbukti,
-            keterangan: insertData.keterangan,
-            relasi_id: insertData.relasi_id,
-            bank_id: insertData.bank_id,
-            alatbayar_id: insertData.alatbayar_id,
-            coakasmasuk: insertData.coakasmasuk,
-            // Penanda bagi PenerimaanheaderService bahwa id rincian dikirim
-            // lewat `penerimaandetail_id` (alur pengembalian kas gantung).
-            penerimaan_nobukti: existingData.penerimaan_nobukti,
-            modifiedby: data.modifiedby,
-            details: detailPenerimaan,
+            pagination: { page: 1, limit: 0 },
+            sort: { sortBy: 'created_at', sortDirection: 'asc' },
           },
-          trx,
-          { withGridPosition: false },
+          db,
         );
-      }
-
-      // Baris penerimaan yang baru saja dibuat belum punya id saat payload di
-      // atas disusun, jadi tautannya dipulihkan dari kondisi terkini: id lama
-      // dipertahankan, sisanya dibagikan berurutan ke baris baru.
-      const penerimaanDetailRows = penerimaanData
-        ? ((
-            await this.penerimaandetailService.findAll(
-              {
-                filters: {
-                  nobukti: penerimaanData.nobukti,
-                  pengembaliankasgantung_nobukti: existingData.nobukti,
-                },
-              },
-              trx,
-            )
-          ).data ?? [])
-        : [];
-      const claimedPenerimaanDetailIds = new Set(
-        [...existingByKasgantung.values()]
-          .map((row: any) => row.penerimaandetail_id)
-          .filter(Boolean)
-          .map(String),
-      );
-      const unclaimedPenerimaanDetailIds = penerimaanDetailRows
-        .map((row: any) => String(row.id))
-        .filter((rowId: string) => !claimedPenerimaanDetailIds.has(rowId));
-
-      let unclaimedIndex = 0;
-      const detailsWithNobukti = details.map((detail: any) => {
-        const kasgantungNobukti = resolveKasgantungNobukti(detail);
-        const existing = existingByKasgantung.get(kasgantungNobukti);
-
-        return {
-          id: existing?.id ?? '0',
-          nobukti: existingData.nobukti,
-          kasgantung_nobukti: kasgantungNobukti,
-          keterangan: detail.keterangan ?? null,
-          nominal: detail.nominal ?? null,
-          info: detail.info ?? null,
-          modifiedby: data.modifiedby,
-          penerimaandetail_id:
-            existing?.penerimaandetail_id ??
-            unclaimedPenerimaanDetailIds[unclaimedIndex++] ??
-            null,
-        };
-      });
-      await this.pengembaliankasgantungdetailService.create(
-        detailsWithNobukti,
-        id,
-        trx,
-      );
-
-      // Ambil baris yang SUDAH diperbarui (tanpa filter) supaya selalu ketemu
-      // walau hasil edit tak lagi cocok dengan filter aktif.
-      const updatedItem = await trx(`${this.viewName} as u`)
-        .select(this.viewColumns(trx))
-        .where('u.id', id)
-        .first();
-
-      // ── Posisi/pagination pasca-simpan (NON-FATAL) ───────────────────────
-      // Header + detail SUDAH ter-update di atas. Blok di bawah hanya
-      // menghitung posisi baris di grid; kegagalannya tidak boleh
-      // menggagalkan simpan yang sudah berhasil.
-      const sortColumn = sortBy || 'nobukti';
-      const sortDir = sortDirection || 'asc';
-      const pageLimit = Number(limit) > 0 ? Number(limit) : 10;
-
-      let paged: Awaited<ReturnType<typeof this.buildPagedResult>> = {
-        itemIndex: 0,
-        pageNumber: 1,
-        fetchedPages: [1],
-        pagedData: {},
-      };
-
-      if (withGridPosition) {
-        try {
-          await this.setPeriodSessionContext(trx, filters);
-
-          const totalRecords = await trx(`${this.viewName} as u`)
-            .count('u.id as total')
-            .modify((qb: any) => this.applyFilters(qb, filters, search))
-            .first();
-          const totalItems = Number(totalRecords?.total ?? 0);
-
-          const posisi = await this.resolvePosition(
-            trx,
-            id,
-            filters,
-            search,
-            sortColumn,
-            sortDir,
-          );
-
-          paged = await this.buildPagedResult(
-            trx,
-            posisi,
-            totalItems,
-            pageLimit,
-            sortColumn,
-            sortDir,
-            filters,
-            search,
-          );
-        } catch (error) {
-          this.logger.warn(
-            `Update pengembaliankasgantungheader ${id} berhasil, tetapi posisi grid pasca-simpan gagal dihitung: ${error?.message}`,
-          );
-        }
-      }
-
-      const dataDetail = await this.pengembaliankasgantungdetailService.findAll(
-        { filters: { nobukti: existingData.nobukti } },
-        trx,
-      );
-
-      await this.logTrailService.create(
-        {
-          namatabel: this.tableName,
-          postingdari: 'EDIT PENGEMBALIAN KAS GANTUNG HEADER',
-          idtrans: id,
-          nobuktitrans: existingData.nobukti,
-          aksi: 'EDIT',
-          datajson: JSON.stringify(data),
-          modifiedby: data.modifiedby,
-        },
-        trx,
-      );
-
-      return { updatedItem, ...paged, dataDetail };
+      return { data: header, details };
     } catch (error) {
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new HttpException(
-        {
-          statusCode: HttpStatus.INTERNAL_SERVER_ERROR,
-          message: error.message || 'Internal server error',
-          error: 'Internal Server Error',
-        },
-        HttpStatus.INTERNAL_SERVER_ERROR,
+      throw this.toHttpError(
+        error,
+        'GAGAL MENGAMBIL DATA PENGEMBALIAN KAS GANTUNG.',
+        'simpan',
       );
-    }
-  }
-
-  async delete(id: string, trx: any, modifiedby: string) {
-    try {
-      // Detail dihapus lebih dulu: header dipegang
-      // pengembaliankasgantungdetail.pengembaliankasgantung_id.
-      const deletedDataDetail = await this.utilsService.lockAndDestroy(
-        id,
-        'pengembaliankasgantungdetail',
-        'pengembaliankasgantung_id',
-        trx,
-      );
-
-      const deletedData = await this.utilsService.lockAndDestroy(
-        id,
-        this.tableName,
-        'id',
-        trx,
-      );
-
-      if (deletedDataDetail) {
-        await this.logTrailService.create(
-          {
-            namatabel: 'pengembaliankasgantungdetail',
-            postingdari: 'DELETE PENGEMBALIAN KAS GANTUNG DETAIL',
-            idtrans: deletedDataDetail.id,
-            nobuktitrans: deletedDataDetail.nobukti,
-            aksi: 'DELETE',
-            datajson: JSON.stringify(deletedDataDetail),
-            modifiedby: modifiedby,
-          },
-          trx,
-        );
-      }
-
-      if (deletedData) {
-        await this.logTrailService.create(
-          {
-            namatabel: this.tableName,
-            postingdari: 'DELETE PENGEMBALIAN KAS GANTUNG HEADER',
-            idtrans: deletedData.id,
-            nobuktitrans: deletedData.nobukti,
-            aksi: 'DELETE',
-            datajson: JSON.stringify(deletedData),
-            modifiedby: modifiedby,
-          },
-          trx,
-        );
-      }
-
-      return { status: 200, message: 'Data deleted successfully', deletedData };
-    } catch (error) {
-      console.error('Error deleting data:', error);
-      if (error instanceof HttpException) {
-        throw error;
-      }
-      throw new InternalServerErrorException('Failed to delete data');
     }
   }
 
   /**
-   * Data untuk cetak bukti pengembalian kas gantung di background: satu header
-   * beserta rinciannya, dipetakan ke dua datasource
-   * LaporanPengembalianKasGantung.mrt — `data` (header) dan `detail` (rincian
-   * kas gantung/nominal).
+   * Ubah tanggal, keterangan, relasi, alat bayar, dan rincian. Kas/bank dan COA
+   * kas masuk tetap nilai tersimpan: keduanya menentukan format nomor dan
+   * jurnal bukti penerimaan pasangannya. Bukti penerimaan (dan jurnalnya)
+   * ikut diperbarui di transaksi yang sama.
+   */
+  async update(
+    id: string,
+    dto: UpdatePengembaliankasgantungheaderDto & GridContext,
+    trx: Knex.Transaction,
+  ): Promise<GridWindow & { updatedItem: PengembalianKasGantungHeaderRow }> {
+    try {
+      // tglbukti sebagai teks 'YYYY-MM-DD' supaya hasChanges membandingkan
+      // nilai yang sebanding dengan hasil formatDateToSQL.
+      const existing:
+        | {
+            nobukti: string;
+            tglbukti: string | null;
+            keterangan: string | null;
+            relasi_id: string | null;
+            alatbayar_id: string | null;
+            bank_id: string;
+            coakasmasuk: string | null;
+            penerimaan_nobukti: string | null;
+          }
+        | undefined = await trx(this.tableName)
+        .select(
+          'nobukti',
+          trx.raw("to_char(tglbukti, 'YYYY-MM-DD') as tglbukti"),
+          'keterangan',
+          'relasi_id',
+          'alatbayar_id',
+          'bank_id',
+          'coakasmasuk',
+          'penerimaan_nobukti',
+        )
+        .where('id', id)
+        .first();
+      if (!existing) {
+        throw new NotFoundException(
+          'DATA PENGEMBALIAN KAS GANTUNG TIDAK DITEMUKAN.',
+        );
+      }
+
+      const data = this.toHeaderData(dto);
+      const rows = this.toDetailInputs(dto);
+      await this.assertTidakDikunci(this.tableName, id, data.modifiedby, trx);
+      await this.assertReferensiAda(data, trx);
+      await this.assertSisaCukup(rows, id, trx);
+
+      // Nomor bukti tidak pernah berubah, apa pun isi body.
+      const nobukti = String(existing.nobukti);
+      const penerimaan: { id: string; nobukti: string } | undefined =
+        existing.penerimaan_nobukti
+          ? await trx('penerimaanheader')
+              .select('id', 'nobukti')
+              .where('nobukti', existing.penerimaan_nobukti)
+              .first()
+          : undefined;
+
+      let penerimaandetailIds: (string | null)[] = rows.map(() => null);
+      if (penerimaan) {
+        await this.assertTidakDikunci(
+          'penerimaanheader',
+          String(penerimaan.id),
+          data.modifiedby,
+          trx,
+        );
+        const format = await this.getFormatPenerimaanGantung(
+          String(existing.bank_id),
+          trx,
+        );
+        const linked = await this.existingPenerimaanLinks(
+          id,
+          String(penerimaan.id),
+          rows,
+          trx,
+        );
+
+        await this.penerimaanheaderService.update(
+          String(penerimaan.id),
+          {
+            // Ikut tanggal HASIL EDIT: penerimaan dan jurnalnya harus
+            // setanggal dengan bukti pengembaliannya.
+            tglbukti: data.tglbukti,
+            keterangan: data.keterangan,
+            relasi_id: data.relasi_id,
+            bank_id: existing.bank_id,
+            alatbayar_id: data.alatbayar_id,
+            coakasmasuk: existing.coakasmasuk,
+            // Penanda bagi PenerimaanheaderService bahwa id rincian dikirim
+            // lewat `penerimaandetail_id` (alur pengembalian kas gantung);
+            // undefined = rincian baru.
+            penerimaan_nobukti: penerimaan.nobukti,
+            modifiedby: data.modifiedby,
+            details: rows.map((row, index) => ({
+              penerimaandetail_id: linked[index] ?? undefined,
+              ...this.toPenerimaanDetail(
+                row,
+                nobukti,
+                format.coaKasGantung,
+                data.modifiedby,
+              ),
+            })),
+          },
+          trx,
+          { withGridPosition: false },
+        );
+        penerimaandetailIds = await this.pairPenerimaanDetails(
+          rows,
+          linked,
+          String(penerimaan.id),
+          trx,
+        );
+      }
+
+      const detail = await this.pengembaliankasgantungdetailService.create(
+        this.toDetailPayload(rows, penerimaandetailIds, nobukti, data),
+        id,
+        trx,
+      );
+
+      const { modifiedby, ...fields } = data;
+      const headerChanged = this.utilsService.hasChanges(fields, existing);
+      const detailChanged =
+        detail.inserted + detail.updated + detail.deleted > 0;
+      if (headerChanged || detailChanged) {
+        // Hanya kolom form; bank, coa, nomor, dan statusformat tidak tersentuh.
+        await trx(this.tableName)
+          .where('id', id)
+          .update({
+            ...fields,
+            modifiedby,
+            updated_at: this.utilsService.getTime(),
+          });
+      }
+
+      // Kunci edit milik pengguna ini dilepas begitu tersimpan.
+      await trx('locks')
+        .where({ table: this.tableName, tableid: id, editing_by: modifiedby })
+        .delete();
+
+      const updatedItem = (await this.findRow(
+        id,
+        trx,
+      )) as PengembalianKasGantungHeaderRow;
+      const grid = await this.buildGridWindow(id, dto, trx);
+
+      await this.logTrailService.create(
+        {
+          namatabel: this.tableName,
+          postingdari: 'EDIT PENGEMBALIAN KAS GANTUNG',
+          idtrans: id,
+          nobuktitrans: nobukti,
+          aksi: 'EDIT',
+          datajson: JSON.stringify(updatedItem),
+          modifiedby,
+        },
+        trx,
+      );
+      return { updatedItem, ...grid };
+    } catch (error) {
+      throw this.toHttpError(
+        error,
+        'GAGAL MENGUBAH DATA PENGEMBALIAN KAS GANTUNG.',
+        'simpan',
+      );
+    }
+  }
+
+  /**
+   * Tautan penerimaandetail yang tersimpan untuk tiap kas gantung yang masih
+   * dikirim, hanya bila rinciannya masih ada di bukti penerimaan itu. Id yang
+   * sudah hilang dikirim sebagai rincian baru; kalau dikirim apa adanya,
+   * PenerimaanheaderService meng-update baris yang tidak ada dan rinciannya
+   * lenyap.
+   */
+  private async existingPenerimaanLinks(
+    headerId: string,
+    penerimaanId: string,
+    rows: DetailInput[],
+    trx: Knex.Transaction,
+  ): Promise<(string | null)[]> {
+    const saved: {
+      kasgantung_nobukti: string;
+      penerimaandetail_id: string | null;
+    }[] = await trx('pengembaliankasgantungdetail')
+      .select('kasgantung_nobukti', 'penerimaandetail_id')
+      .where('pengembaliankasgantung_id', headerId);
+    const valid = new Set(
+      (
+        await trx('penerimaandetail')
+          .where('penerimaan_id', penerimaanId)
+          .pluck('id')
+      ).map(String),
+    );
+    const byKasgantung = new Map(
+      saved.map((r) => [String(r.kasgantung_nobukti), r.penerimaandetail_id]),
+    );
+
+    const used = new Set<string>();
+    return rows.map((row) => {
+      const linkedId = byKasgantung.get(row.kasgantung_nobukti);
+      const key = linkedId ? String(linkedId) : '';
+      if (!key || !valid.has(key) || used.has(key)) return null;
+      used.add(key);
+      return key;
+    });
+  }
+
+  /**
+   * Hapus pengembalian beserta bukti penerimaan pasangannya (dan jurnalnya).
+   * Urutan: detail -> header -> penerimaan, karena header memegang
+   * `penerimaan_nobukti` dan detail memegang `penerimaandetail_id`.
+   */
+  async delete(
+    id: string,
+    trx: Knex.Transaction,
+    modifiedby: string,
+  ): Promise<{
+    status: number;
+    message: string;
+    deletedData: PengembalianKasGantungHeaderRow;
+  }> {
+    try {
+      const existing = await this.findRow(id, trx);
+      if (!existing) {
+        throw new NotFoundException(
+          'DATA PENGEMBALIAN KAS GANTUNG TIDAK DITEMUKAN.',
+        );
+      }
+      await this.assertTidakDikunci(this.tableName, id, modifiedby, trx);
+
+      const penerimaan: { id: string } | undefined = existing.penerimaan_nobukti
+        ? await trx('penerimaanheader')
+            .select('id')
+            .where('nobukti', existing.penerimaan_nobukti)
+            .first()
+        : undefined;
+      if (penerimaan) {
+        await this.assertTidakDikunci(
+          'penerimaanheader',
+          String(penerimaan.id),
+          modifiedby,
+          trx,
+        );
+      }
+
+      await this.pengembaliankasgantungdetailService.deleteByHeader(
+        id,
+        existing.nobukti,
+        modifiedby,
+        trx,
+      );
+      await trx(this.tableName).where('id', id).delete();
+      if (penerimaan) {
+        await this.penerimaanheaderService.delete(
+          String(penerimaan.id),
+          trx,
+          modifiedby,
+        );
+      }
+      await trx('locks').where({ table: this.tableName, tableid: id }).delete();
+
+      await this.logTrailService.create(
+        {
+          namatabel: this.tableName,
+          postingdari: 'DELETE PENGEMBALIAN KAS GANTUNG',
+          idtrans: id,
+          nobuktitrans: existing.nobukti,
+          aksi: 'DELETE',
+          datajson: JSON.stringify(existing),
+          modifiedby,
+        },
+        trx,
+      );
+      return {
+        status: 200,
+        message: 'Data deleted successfully',
+        deletedData: existing,
+      };
+    } catch (error) {
+      throw this.toHttpError(
+        error,
+        'GAGAL MENGHAPUS DATA PENGEMBALIAN KAS GANTUNG.',
+        'hapus',
+      );
+    }
+  }
+
+  // ─── Report & export (per bukti) ───────────────────────────────────────────
+
+  /**
+   * Data LaporanPengembalianKasGantung.mrt: datasource `data` (satu baris
+   * header) dan `detail` (rincian kas gantung). Nominal dikirim sebagai angka
+   * (Sum di template); terbilang dihitung dari total dalam sen supaya tidak
+   * meleset satu rupiah karena pembulatan float.
    */
   async loadReportData(
     id: string,
     { username, judullaporan }: { username: string; judullaporan?: string },
-    db: any,
-  ): Promise<Record<string, any[]>> {
-    const { data: headerRows } = await this.findOne(id, db);
+    db: Knex,
+  ): Promise<Record<string, Record<string, unknown>[]>> {
+    const { data: header, details } = await this.findOne(id, db);
 
-    if (!headerRows?.length) {
-      return { data: [], detail: [] };
-    }
-
-    const header = headerRows[0];
-
-    const detailRes = await this.pengembaliankasgantungdetailService.findAll(
-      { filters: { nobukti: header.nobukti } },
-      db,
+    const totalCents = details.reduce(
+      (sum, row) => sum + toCents(row.nominal),
+      0n,
     );
-    const details = detailRes.data ?? [];
-
-    // Dijumlahkan dalam satuan sen lalu dibagi 100: menjumlah float rupiah
-    // langsung meninggalkan sisa pembulatan yang membuat "terbilang" meleset
-    // satu rupiah dari Sum(detail.nominal) yang dicetak template.
-    const totalNominal =
-      details.reduce(
-        (sum: number, item: any) =>
-          sum + Math.round((Number(item.nominal) || 0) * 100),
-        0,
-      ) / 100;
 
     const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, '0');
+    const pad = (n: number): string => String(n).padStart(2, '0');
     const tglcetak =
       `${pad(now.getDate())}-${pad(now.getMonth() + 1)}-${now.getFullYear()} ` +
       `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
@@ -1029,59 +1369,66 @@ export class PengembaliankasgantungheaderService {
       data: [
         {
           ...header,
+          // Nama field yang dibaca template lama.
           relasi_nama: header.relasi_text,
           bank_nama: header.bank_text,
           alatbayar_nama: header.alatbayar_text,
-          judullaporan: judullaporan ?? 'Laporan Pengembalian Kas Gantung',
+          judullaporan: judullaporan ?? 'LAPORAN PENGEMBALIAN KAS GANTUNG',
           usercetak: username,
           tglcetak,
-          terbilang: numberToTerbilang(totalNominal),
-          judul: 'PT.TRANSPORINDO AGUNG SEJAHTERA',
+          terbilang: numberToTerbilang(Number(totalCents) / 100),
+          judul: 'PT. TRANSPORINDO AGUNG SEJAHTERA',
         },
       ],
-      detail: details,
+      detail: details.map((row) => ({
+        ...row,
+        nominal: Number(row.nominal ?? 0),
+      })),
     };
   }
 
   /**
-   * Data master satu bukti untuk blok info di atas tabel rincian. Dipakai juga
-   * untuk memberi nama file, jadi diambil SEBELUM job export dimulai supaya
-   * id yang tidak ada langsung balas 404, bukan gagal di tengah job.
+   * Data master satu bukti untuk blok info di atas tabel rincian dan nama
+   * file; diambil SEBELUM job export dimulai supaya id yang tidak ada
+   * langsung 404, bukan gagal di tengah job.
    */
-  async loadExportBuktiHeader(id: string, db: any) {
-    const header = await db(`${this.viewName} as u`)
+  async loadExportBuktiHeader(
+    id: string,
+    db: Knex,
+  ): Promise<PengembalianKasGantungExportHeader> {
+    const header: PengembalianKasGantungExportHeader | undefined = await db
+      .from(this.source())
       .select([
         'u.nobukti',
-        db.raw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
+        db.raw("to_char(u.tglbukti, 'DD-MM-YYYY') as tglbukti"),
         'u.keterangan',
         'u.penerimaan_nobukti',
         'u.relasi_text',
         'u.bank_text',
         'u.coakasmasuk_text',
       ])
-      .where('u.id', String(id))
+      .where('u.id', id)
       .first();
-
     if (!header) {
       throw new NotFoundException(
-        `Pengembalian kas gantung dengan id ${id} tidak ditemukan`,
+        'DATA PENGEMBALIAN KAS GANTUNG TIDAK DITEMUKAN.',
       );
     }
-
     return header;
   }
 
   /**
-   * Rincian satu bukti, urut sesuai urutan input. Dikembalikan sebagai query
-   * (bukan array) supaya ExportJobService bisa men-stream-nya lewat cursor.
+   * Rincian satu bukti, urutan input. Dikembalikan sebagai query (bukan array)
+   * supaya ExportJobService bisa men-stream-nya lewat cursor.
    */
-  buildExportBuktiQuery(nobukti: string, db: any) {
-    return db('vpengembaliankasgantungdetail as d')
+  buildExportBuktiQuery(nobukti: string, db: Knex): Knex.QueryBuilder {
+    return db
+      .from('vpengembaliankasgantungdetail as d')
       .select([
         'd.nobukti',
         'd.kasgantung_nobukti',
         db.raw(
-          "TO_CHAR(d.kasgantung_tglbukti, 'DD-MM-YYYY') as kasgantung_tglbukti",
+          "to_char(d.kasgantung_tglbukti, 'DD-MM-YYYY') as kasgantung_tglbukti",
         ),
         'd.keterangan',
         'd.nominal',
@@ -1091,18 +1438,20 @@ export class PengembaliankasgantungheaderService {
       .orderBy('d.id', 'asc');
   }
 
-  /** Jumlah baris rincian — dipakai untuk progres export yang nyata. */
-  async countExportBuktiRows(nobukti: string, db: any): Promise<number> {
-    const result = await db('vpengembaliankasgantungdetail as d')
+  /** Jumlah baris rincian — dipakai untuk progres export. */
+  async countExportBuktiRows(nobukti: string, db: Knex): Promise<number> {
+    const result = await db
+      .from('vpengembaliankasgantungdetail as d')
       .count('d.id as total')
       .where('d.nobukti', nobukti)
       .first();
-
     return Number(result?.total ?? 0);
   }
 
-  /** Sheet export per transaksi: blok master di atas, rincian + TOTAL di bawah. */
-  buildExportBuktiSheet(header: any): ExportSheetDefinition {
+  /** Sheet export per bukti: blok master di atas, rincian + TOTAL di bawah. */
+  buildExportBuktiSheet(
+    header: PengembalianKasGantungExportHeader,
+  ): ExportSheetDefinition {
     return {
       sheetName: 'Pengembalian Kas Gantung',
       titleLines: [
@@ -1136,7 +1485,10 @@ export class PengembaliankasgantungheaderService {
         { numFmt: EXCEL_FORMAT.RUPIAH_DESIMAL },
       ],
       totalRow: { sumColumns: [5] },
-      mapRow: (row: any, rowNumber: number) => [
+      mapRow: (
+        row: PengembalianKasGantungExportDetailRow,
+        rowNumber: number,
+      ) => [
         rowNumber,
         row.nobukti,
         row.kasgantung_nobukti,
@@ -1145,32 +1497,5 @@ export class PengembaliankasgantungheaderService {
         row.nominal,
       ],
     };
-  }
-
-  async checkValidasi(aksi: string, value: any, editedby: any, trx: any) {
-    try {
-      if (aksi === 'EDIT') {
-        const forceEdit = await this.locksService.forceEdit(
-          this.tableName,
-          value,
-          editedby,
-          trx,
-        );
-
-        return forceEdit;
-      } else if (aksi === 'DELETE') {
-        const validasi = await this.globalService.checkUsed(
-          'penerimaandetail',
-          'pengembaliankasgantung_nobukti',
-          value,
-          trx,
-        );
-
-        return validasi;
-      }
-    } catch (error) {
-      console.error('Error di checkValidasi:', error);
-      throw new InternalServerErrorException('Failed to check validation');
-    }
   }
 }

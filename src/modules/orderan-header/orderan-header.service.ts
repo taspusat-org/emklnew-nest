@@ -8,7 +8,11 @@ import {
 import { CreateOrderanHeaderDto } from './dto/create-orderan-header.dto';
 import { UpdateOrderanHeaderDto } from './dto/update-orderan-header.dto';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, formatDateToSQL, UtilsService  } from 'src/utils/utils.service';
+import {
+  withUuidV7,
+  formatDateToSQL,
+  UtilsService,
+} from 'src/utils/utils.service';
 import { LocksService } from '../locks/locks.service';
 import { GlobalService } from '../global/global.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -504,18 +508,13 @@ export class OrderanHeaderService {
       );
 
       // INSERT TO STATUS PENDUKUNG DAN STATUS JOB
-      const statusJobData = {
-        job: approvalData?.transaksi_id[0],
-        tglstatus: headerData.tglbukti,
-        jenisorder_id: jenisorder_id,
-        grp: 'STATUS JOB',
-        statusjob_nama: 'TGL BOOKING',
-        modifiedby: headerData.modifiedby,
-        created_at: approvalData.created_at,
-        updated_at: approvalData.updated_at,
-      };
-      const storeStatusJob = await this.statusJobService.create(
-        statusJobData,
+      const storeStatusJob = await this.statusJobService.addSystemStatus(
+        {
+          job: approvalData?.transaksi_id[0],
+          tglstatus: headerData.tglbukti,
+          jenisorder_id: jenisorder_id,
+          modifiedby: headerData.modifiedby,
+        },
         trx,
       );
       const approvalStatusPendukung = await this.globalService.approval(
@@ -606,20 +605,15 @@ export class OrderanHeaderService {
           break;
       }
 
-      const statusJobData = {
-        jenisorder_id: jenisorder_id,
-        grp: 'STATUS JOB',
-        text: 'TGL BOOKING',
-        modifiedby: nonApprovalData.modifiedby,
-        created_at: nonApprovalData.created_at,
-        updated_at: nonApprovalData.updated_at,
-      };
-
-      const storeStatusJob = await this.statusJobService.delete(
-        nonApprovalData?.transaksi_id[0],
-        statusJobData,
-        trx,
-      );
+      const storeStatusJob =
+        await this.statusJobService.removeSystemStatusByJob(
+          {
+            job: nonApprovalData?.transaksi_id[0],
+            jenisorder_id: jenisorder_id,
+          },
+          nonApprovalData.modifiedby,
+          trx,
+        );
       const approvalStatusPendukung = await this.globalService.nonApproval(
         nonApprovalData,
         trx,

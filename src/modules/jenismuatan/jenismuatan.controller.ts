@@ -1,45 +1,78 @@
 import {
-  Controller,
-  Get,
-  Post,
   Body,
-  Patch,
-  Param,
+  Controller,
   Delete,
-  UsePipes,
-  Query,
+  Get,
   HttpException,
   InternalServerErrorException,
-  UseGuards,
-  Req,
-  NotFoundException,
+  Param,
+  Post,
   Put,
-  Res,
+  Query,
+  Req,
+  UseGuards,
+  UsePipes,
 } from '@nestjs/common';
-import {
-  CreateJenisMuatanDto,
-  CreateJenisMuatanSchema,
-} from './dto/create-jenismuatan.dto';
-import {
-  UpdateJenisMuatanDto,
-  UpdateJenisMuatanSchema,
-} from './dto/update-jenismuatan.dto';
-import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
+import { Request } from 'express';
 import {
   FindAllDto,
   FindAllParams,
   FindAllSchema,
 } from 'src/common/interfaces/all.interface';
+import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
+import { ZodValidationPipe } from 'src/common/pipes/zod-validation.pipe';
+import { ExportJobService } from 'src/common/report/export-job.service';
+import { ReportJobService } from 'src/common/report/report-job.service';
 import { dbMssql } from 'src/common/utils/db';
 import { AuthGuard } from '../auth/auth.guard';
-import { Response } from 'express';
-import * as fs from 'fs';
-import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
-import { JenisMuatanService } from './jenismuatan.service';
+import {
+  CreateJenisMuatanDto,
+  CreateJenisMuatanSchema,
+} from './dto/create-jenismuatan.dto';
+import {
+  ExportJenisMuatanDto,
+  ExportJenisMuatanSchema,
+} from './dto/export-jenismuatan.dto';
+import {
+  ReportJenisMuatanDto,
+  ReportJenisMuatanSchema,
+} from './dto/report-jenismuatan.dto';
+import {
+  UpdateJenisMuatanDto,
+  UpdateJenisMuatanSchema,
+} from './dto/update-jenismuatan.dto';
+import {
+  JenisMuatanListResult,
+  JenisMuatanService,
+} from './jenismuatan.service';
 
-@Controller('JenisMuatan')
+type AuthRequest = Request & { user?: { user?: { username?: string } } };
+type JobResult = { jobId: string };
+
+function usernameOf(req: AuthRequest): string {
+  return req.user?.user?.username || 'unknown';
+}
+
+function fileStamp(now: Date = new Date()): string {
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  return (
+    `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+    `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+  );
+}
+
+/**
+ * Setiap route WAJIB diikuti `//@JenisMuatan`: regex ACO memakai pencocokan
+ * lazy, jadi route tanpa tag akan memakai tag route berikutnya. Tag ini =
+ * acos.class = slug halaman frontend (`/dashboard/jenismuatan`).
+ */
+@Controller('jenismuatan')
 export class JenisMuatanController {
-  constructor(private readonly JenisMuatanService: JenisMuatanService) {}
+  constructor(
+    private readonly jenisMuatanService: JenisMuatanService,
+    private readonly exportJobService: ExportJobService,
+    private readonly reportJobService: ReportJobService,
+  ) {}
 
   @UseGuards(AuthGuard)
   @Post()
@@ -50,195 +83,156 @@ export class JenisMuatanController {
       KeyboardOnlyValidationPipe,
     )
     data: CreateJenisMuatanDto,
-    @Req() req,
-  ) {
+    @Req() req: AuthRequest,
+  ): ReturnType<JenisMuatanService['create']> {
     const trx = await dbMssql.transaction();
     try {
-      data.modifiedby = req.user?.user?.username || 'unknown';
-      const result = await this.JenisMuatanService.create(data, trx);
+      data.modifiedby = usernameOf(req);
+      const result = await this.jenisMuatanService.create(data, trx);
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
       if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
-        `Failed to create jenis muatan: ${error?.message ?? String(error)}`,
+        'GAGAL MENYIMPAN DATA JENIS MUATAN.',
       );
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@JenisMuatan
   @UsePipes(new ZodValidationPipe(FindAllSchema))
-  async findAll(@Query() query: FindAllDto) {
+  async findAll(@Query() query: FindAllDto): Promise<JenisMuatanListResult> {
     const { search, page, limit, sortBy, sortDirection, isLookUp, ...filters } =
       query;
 
-    const sortParams = {
-      sortBy: sortBy || 'nama',
-      sortDirection: sortDirection || 'asc',
-    };
-
-    const pagination = {
-      page: page || 1,
-      limit: limit === 0 || !limit ? undefined : limit,
-    };
     const params: FindAllParams = {
       search,
       filters,
-      pagination,
-      sort: sortParams as { sortBy: string; sortDirection: 'asc' | 'desc' },
+      pagination: {
+        page: page || 1,
+        limit: limit === 0 || !limit ? undefined : limit,
+      },
+      sort: {
+        sortBy: sortBy || 'nama',
+        sortDirection: sortDirection || 'asc',
+      },
       isLookUp: isLookUp === 'true',
     };
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.JenisMuatanService.findAll(params, trx);
-      trx.commit();
-      return result;
-    } catch (error) {
-      trx.rollback();
-      console.error('Error fetching all JenisMuatan:', error);
-      throw new InternalServerErrorException('Failed to fetch JenisMuatan');
-    }
+    // Tanpa transaksi: transaksi menahan satu koneksi pool selama request.
+    return this.jenisMuatanService.findAll(params, dbMssql);
   }
 
   @UseGuards(AuthGuard)
-  @Put(':id')
+  @Put('update/:id')
   //@JenisMuatan
   async update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateJenisMuatanSchema))
+    @Body(
+      new ZodValidationPipe(UpdateJenisMuatanSchema),
+      KeyboardOnlyValidationPipe,
+    )
     data: UpdateJenisMuatanDto,
-    @Req() req,
-  ) {
+    @Req() req: AuthRequest,
+  ): ReturnType<JenisMuatanService['update']> {
     const trx = await dbMssql.transaction();
     try {
-      data.modifiedby = req.user?.user?.username || 'unknown';
-
-      const result = await this.JenisMuatanService.update(id, data, trx);
-
+      data.modifiedby = usernameOf(req);
+      const result = await this.jenisMuatanService.update(id, data, trx);
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
-      console.error('Error updating JenisMuatan in controller:', error);
       if (error instanceof HttpException) throw error;
-      throw new InternalServerErrorException('Failed to update jenis muatan');
+      throw new InternalServerErrorException(
+        'GAGAL MENGUBAH DATA JENIS MUATAN.',
+      );
     }
   }
 
   @UseGuards(AuthGuard)
   @Delete(':id')
   //@JenisMuatan
-  async delete(@Param('id') id: string, @Req() req) {
+  async delete(
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+  ): ReturnType<JenisMuatanService['delete']> {
     const trx = await dbMssql.transaction();
     try {
-      const result = await this.JenisMuatanService.delete(
+      const result = await this.jenisMuatanService.delete(
         id,
         trx,
-        req.user?.user?.username,
+        usernameOf(req),
       );
-
-      if (result.status === 404) {
-        throw new NotFoundException(result.message);
-      }
-
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
-      console.error('Error deleting jenis muatan in controller:', error);
-
-      if (error instanceof HttpException) {
-        throw error;
-      }
-
-      throw new InternalServerErrorException('Failed to delete jenis muatan');
+      if (error instanceof HttpException) throw error;
+      throw new InternalServerErrorException(
+        'GAGAL MENGHAPUS DATA JENIS MUATAN.',
+      );
     }
   }
 
-  @Get('/export')
-  async exportToExcel(@Query() params: any, @Res() res: Response) {
-    try {
-      const { data } = await this.findAll(params);
+  /** Cetak LaporanJenisMuatan.mrt di background; PDF diambil di GET /report/download/:jobId. */
+  @UseGuards(AuthGuard)
+  @Post('report')
+  //@JenisMuatan
+  report(
+    @Body(new ZodValidationPipe(ReportJenisMuatanSchema))
+    body: ReportJenisMuatanDto,
+    @Req() req: AuthRequest,
+  ): JobResult {
+    const { mrtName, search, filters, sortBy, sortDirection, judullaporan } =
+      body;
+    const username = usernameOf(req);
 
-      if (!Array.isArray(data)) {
-        throw new Error('Data is not an array or is undefined.');
-      }
-
-      const tempFilePath = await this.JenisMuatanService.exportToExcel(data);
-
-      const fileStream = fs.createReadStream(tempFilePath);
-
-      res.setHeader(
-        'Content-Type',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      );
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="laporan_JenisMuatan.xlsx"',
-      );
-
-      fileStream.pipe(res);
-    } catch (error) {
-      console.error('Error exporting to Excel:', error);
-      res.status(500).send('Failed to export file');
-    }
+    return this.reportJobService.start({
+      mrtName,
+      // Tanpa transaksi: pembacaan murni, dan job render bisa lama.
+      loadData: () =>
+        this.jenisMuatanService.loadReportData(
+          {
+            search,
+            filters: (filters ?? {}) as Record<string, string | number>,
+            sort: {
+              sortBy: sortBy || 'nama',
+              sortDirection: sortDirection || 'asc',
+            },
+          },
+          { username, judullaporan },
+          dbMssql,
+        ),
+    });
   }
 
-  @Post('/export-byselect')
-  async exportToExcelBySelect(
-    @Body() ids: { id: string }[],
-    @Res() res: Response,
-  ) {
-    try {
-      const data = await this.JenisMuatanService.findAllByIds(ids);
+  @UseGuards(AuthGuard)
+  @Post('export')
+  //@JenisMuatan
+  exportBackground(
+    @Body(new ZodValidationPipe(ExportJenisMuatanSchema))
+    body: ExportJenisMuatanDto,
+  ): JobResult {
+    const { search, filters, sortBy, sortDirection } = body;
+    const queryParams = {
+      search,
+      filters: (filters ?? {}) as Record<string, string | number>,
+      sort: {
+        sortBy: sortBy || 'nama',
+        sortDirection: sortDirection || 'asc',
+      },
+    };
 
-      if (!Array.isArray(data)) {
-        throw new Error('Data is not an array or is undefined.');
-      }
-
-      const tempFilePath = await this.JenisMuatanService.exportToExcel(data);
-
-      const fileStream = fs.createReadStream(tempFilePath);
-
-      res.setHeader(
-        'Content-Type',
-        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      );
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="laporan_JenisMuatan.xlsx"',
-      );
-
-      fileStream.pipe(res);
-    } catch (error) {
-      console.error('Error exporting to Excel:', error);
-      res.status(500).send('Failed to export file');
-    }
-  }
-
-  @Post('report-byselect')
-  async findAllByIds(@Body() ids: { id: string }[]) {
-    return this.JenisMuatanService.findAllByIds(ids);
-  }
-
-  @Get(':id')
-  async findOne(@Param('id') id: string) {
-    const trx = await dbMssql.transaction();
-    try {
-      const result = await this.JenisMuatanService.getById(id, trx);
-      if (!result) {
-        throw new Error('Data not found');
-      }
-
-      await trx.commit();
-      return result;
-    } catch (error) {
-      console.error('Error fetching data by id:', error);
-
-      await trx.rollback();
-      throw new Error('Failed to fetch data by id');
-    }
+    return this.exportJobService.start({
+      filename: `laporan_jenismuatan_${fileStamp()}.xlsx`,
+      countRows: () =>
+        this.jenisMuatanService.countExportRows(queryParams, dbMssql),
+      streamRows: () =>
+        this.jenisMuatanService.buildExportQuery(queryParams, dbMssql).stream(),
+      sheet: this.jenisMuatanService.exportSheet,
+    });
   }
 }

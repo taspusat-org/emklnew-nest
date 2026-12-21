@@ -20,6 +20,19 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Workbook, Column } from 'exceljs';
 import { Knex } from 'knex';
+import { withReportMeta } from 'src/common/report/report-meta';
+import { ExportSheetDefinition } from 'src/common/report/export-job.service';
+
+/** Baris hasil buildExportQuery. */
+export interface CabangExportRow {
+  kodecabang: string | null;
+  nama: string | null;
+  keterangan: string | null;
+  text: string | null;
+  modifiedby: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+}
 
 @Injectable()
 export class CabangService {
@@ -27,6 +40,7 @@ export class CabangService {
   // Nama tabel — dipakai untuk query SQL, redis key & logtrail namatabel.
   // Frontend membaca redis `cabang-page-<n>`, jadi JANGAN diubah.
   private readonly tableName = 'cabang';
+  private readonly viewName = 'vcabang';
   constructor(
     // Inject wrapper RedisService (BUKAN raw 'REDIS_CLIENT') — best-effort cache,
     // tidak menggagalkan create/update saat Redis mati.
@@ -53,11 +67,6 @@ export class CabangService {
   // JOIN ke `parameter` (`par`) untuk teks/memo status aktif. namacabang_hr
   // ditambahkan sebagai raw subquery di select masing-masing query.
   // Postgres tidak punya table hint → dihapus.
-  private baseQuery(trx: any) {
-    return trx
-      .from(`${this.tableName} as jo`)
-      .leftJoin('parameter as par', 'jo.statusaktif', 'par.id');
-  }
 
   private applyFilters(
     qb: any,
@@ -76,19 +85,15 @@ export class CabangService {
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
-            query.orWhereRaw(
-              "TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${escapeLike(sanitizedValue)}%`],
-            );
-          } else if (field === 'statusaktif') {
-            query.orWhere(
-              'par.text',
-              'ilike',
+            query.orWhereRaw("TO_CHAR(a.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
+              field,
               `%${escapeLike(sanitizedValue)}%`,
-            );
+            ]);
+          } else if (field === 'statusaktif') {
+            query.orWhere('a.text', 'ilike', `%${escapeLike(sanitizedValue)}%`);
           } else {
             query.orWhere(
-              `jo.${field}`,
+              `a.${field}`,
               'ilike',
               `%${escapeLike(sanitizedValue)}%`,
             );
@@ -104,14 +109,14 @@ export class CabangService {
 
       const sanitizedValue = String(rawValue);
       if (dateFields.includes(key)) {
-        qb.andWhereRaw("TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
+        qb.andWhereRaw("TO_CHAR(a.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
           `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'statusaktif') {
-        qb.andWhere('jo.statusaktif', sanitizedValue);
+        qb.andWhere('a.statusaktif', sanitizedValue);
       } else {
-        qb.andWhere(`jo.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
+        qb.andWhere(`a.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -132,29 +137,29 @@ export class CabangService {
   private resolvePositionOrder(
     sortBy: string,
     sortDirection: string,
-  ): { col: string; valueKey: string; dir: 'asc' | 'desc' } {
+  ): { col: string; dir: 'asc' | 'desc' } {
     const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
     switch (sortBy) {
       case 'statusaktif':
-        return { col: 'par.text', valueKey: 'statusaktif_text', dir: 'asc' };
+        return { col: 'text', dir: 'asc' };
       default:
-        return { col: `jo.${sortBy}`, valueKey: sortBy, dir };
+        return { col: `${sortBy}`, dir };
     }
   }
 
-  private selectColumns(trx: any) {
+  private viewColumns(trx: any) {
     return [
-      'jo.id as id',
-      'jo.kodecabang',
-      'jo.nama',
-      'jo.keterangan',
-      'jo.statusaktif',
-      'jo.modifiedby',
-      trx.raw("TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-      trx.raw("TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
-      'par.memo as memo',
-      'par.text as text',
-      'par.text as statusaktif_text',
+      'a.id',
+      'a.kodecabang',
+      'a.nama',
+      'a.keterangan',
+      'a.statusaktif',
+      'a.modifiedby',
+      trx.raw("TO_CHAR(a.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+      trx.raw("TO_CHAR(a.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+      'a.memo',
+      'a.text',
+      'a.statusaktif_text',
     ];
   }
 
@@ -174,45 +179,41 @@ export class CabangService {
       const insertData = this.buildInsertData(createCabangDto, uuid);
       await trx(this.tableName).insert(insertData);
 
-      const newItem = await this.baseQuery(trx)
-        .select(this.selectColumns(trx))
-        .where('jo.id', uuid)
+      const newItem = await trx(`${this.viewName} as a`)
+        .where('a.id', uuid)
         .first();
 
-      const existingData = await this.baseQuery(trx)
-        .select('jo.*', 'par.text as statusaktif_text')
-        .where('jo.id', uuid)
+      const existingData = await trx(`${this.viewName} as a`)
+        .where('id', newItem.id)
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
 
       let posisi: number;
       let totalItems: number;
 
-      const totalRecords = await this.baseQuery(trx)
-        .count('jo.id as total')
+      // totalItems selalu dihitung dengan filter — fix bug utama
+      const totalRecords = await trx(`${this.viewName} as a`)
+        .count('id as total')
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
       totalItems = Number(totalRecords?.total ?? 0);
 
       if (existingData) {
-        const { col, valueKey, dir } = this.resolvePositionOrder(
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
           sortBy,
           sortDirection,
         );
-        const resultposition = await this.baseQuery(trx)
+        console.log(
+          'existingData[posCol]',
+          posCol,
+          posDir,
+          existingData,
+          existingData[posCol],
+        );
+
+        const resultposition = await trx(`${this.viewName} as a`)
           .count('* as posisi')
-          .where((qb) => {
-            // MSSQL `ORDER BY col ASC` menaruh baris ber-NULL paling ATAS.
-            // Kalau baris NULL tidak ikut dihitung, posisi baris baru jadi
-            // kurang sebanyak jumlah baris NULL → fokus grid meleset naik
-            // (mis. data cabang punya nama NULL). Sertakan baris NULL saat asc;
-            // saat desc, NULL ada di bawah jadi tidak dihitung.
-            if (dir === 'desc') {
-              qb.where(col, '>=', existingData[valueKey]);
-            } else {
-              qb.where(col, '<=', existingData[valueKey]).orWhereNull(col);
-            }
-          })
+          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 
@@ -292,32 +293,52 @@ export class CabangService {
   }
 
   async findAll(
-    { search, filters, pagination, sort, useCustomOffset }: FindAllParams,
+    {
+      search,
+      filters,
+      pagination,
+      sort,
+      isLookUp,
+      useCustomOffset,
+    }: FindAllParams,
     trx: Knex.Transaction,
   ) {
     try {
-      const { page = 1, limit = 0, customOffset } = pagination ?? {};
+      const { page = 1, customOffset } = pagination ?? {};
+      let limit = pagination?.limit ?? 0;
 
       const sortBy = sort?.sortBy || 'nama';
       const sortDirection =
         sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
       const safeFilters = filters || {};
 
-      const countResult = await this.baseQuery(trx)
-        .count('jo.id as total')
+      const countResult = await trx(`${this.viewName} as a`)
+        .count('a.id as total')
         .modify((qb) => this.applyFilters(qb, safeFilters, search))
         .first();
       const total = Number(countResult?.total ?? 0);
 
-      const query = this.baseQuery(trx).select(this.selectColumns(trx));
-
-      query.modify((qb) => this.applyFilters(qb, safeFilters, search));
-
-      if (sortBy === 'statusaktif') {
-        query.orderBy('par.text', 'asc');
-      } else {
-        query.orderBy(`jo.${sortBy}`, sortDirection);
+      if (isLookUp) {
+        if (total > 500) {
+          return {
+            data: [],
+            type: 'json',
+            total,
+            pagination: {
+              currentPage: 1,
+              totalPages: 0,
+              totalItems: total,
+              itemsPerPage: 0,
+            },
+          };
+        }
+        limit = 0;
       }
+
+      const query = trx(`${this.viewName} as a`).select(this.viewColumns(trx));
+      query.modify((qb) => this.applyFilters(qb, safeFilters, search));
+      const { col } = this.resolvePositionOrder(sortBy, sortDirection);
+      query.orderBy(col, sortDirection);
 
       const offset =
         useCustomOffset === true && customOffset !== undefined
@@ -445,40 +466,28 @@ export class CabangService {
         await trx(this.tableName).where('id', id).update(insertData);
       }
 
-      const existingData = await this.baseQuery(trx)
-        .select('jo.*', 'par.text as statusaktif_text')
-        .where('jo.id', id)
+      const existingData = await trx(`${this.viewName} as a`)
+        .where('a.id', id)
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
 
       let posisi: number;
       let totalItems: number;
 
-      const totalRecords = await this.baseQuery(trx)
-        .count('jo.id as total')
+      const totalRecords = await trx(`${this.viewName} as a`)
+        .count('a.id as total')
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
       totalItems = Number(totalRecords?.total ?? 0);
 
       if (existingData) {
-        const { col, valueKey, dir } = this.resolvePositionOrder(
+        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
           sortBy,
           sortDirection,
         );
-        const resultposition = await this.baseQuery(trx)
+        const resultposition = await trx(`${this.viewName} as a`)
           .count('* as posisi')
-          .where((qb) => {
-            // MSSQL `ORDER BY col ASC` menaruh baris ber-NULL paling ATAS.
-            // Kalau baris NULL tidak ikut dihitung, posisi baris baru jadi
-            // kurang sebanyak jumlah baris NULL → fokus grid meleset naik
-            // (mis. data cabang punya nama NULL). Sertakan baris NULL saat asc;
-            // saat desc, NULL ada di bawah jadi tidak dihitung.
-            if (dir === 'desc') {
-              qb.where(col, '>=', existingData[valueKey]);
-            } else {
-              qb.where(col, '<=', existingData[valueKey]).orWhereNull(col);
-            }
-          })
+          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 
@@ -596,6 +605,97 @@ export class CabangService {
     }
   }
 
+  // Whitelist kolom sort export; nilai sortBy dari klien tidak dipakai mentah.
+  private static readonly EXPORT_SORT_COLUMNS: Readonly<
+    Record<string, string>
+  > = {
+    kodecabang: 'a.kodecabang',
+    nama: 'a.nama',
+    keterangan: 'a.keterangan',
+    statusaktif: 'a.text',
+    modifiedby: 'a.modifiedby',
+    created_at: 'a.created_at',
+    updated_at: 'a.updated_at',
+  };
+
+  /**
+   * Query export: filter & sort sama dengan findAll, tanpa paging. Di-stream
+   * lewat cursor oleh ExportJobService, jadi tidak ditampung ke memori.
+   */
+  buildExportQuery(
+    {
+      search,
+      filters,
+      sort,
+    }: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    db: Knex,
+  ): Knex.QueryBuilder {
+    const sortBy = sort?.sortBy ?? '';
+    const sortCol = CabangService.EXPORT_SORT_COLUMNS[sortBy] ?? 'a.nama';
+    // Sama dengan findAll: status aktif selalu diurutkan asc.
+    const sortDir: 'asc' | 'desc' =
+      sortBy !== 'statusaktif' && sort?.sortDirection === 'desc'
+        ? 'desc'
+        : 'asc';
+
+    return db(`${this.viewName} as a`)
+      .select([
+        'a.kodecabang',
+        'a.nama',
+        'a.keterangan',
+        'a.text',
+        'a.modifiedby',
+        db.raw("TO_CHAR(a.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
+        db.raw("TO_CHAR(a.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+      ])
+      .modify((qb) => this.applyFilters(qb, filters || {}, search))
+      .orderBy(sortCol, sortDir);
+  }
+
+  /** Jumlah baris export, untuk progres. Dari view karena search memakai a.text. */
+  async countExportRows(
+    { search, filters }: Pick<FindAllParams, 'search' | 'filters'>,
+    db: Knex,
+  ): Promise<number> {
+    const result = await db(`${this.viewName} as a`)
+      .count('a.id as total')
+      .modify((qb) => this.applyFilters(qb, filters || {}, search))
+      .first();
+
+    return Number(result?.total ?? 0);
+  }
+
+  /** Sheet export background — kolom sama dengan GET /cabang/export. */
+  readonly exportSheet: ExportSheetDefinition = {
+    sheetName: 'Data Export',
+    titleLines: [
+      'PT. TRANSPORINDO AGUNG SEJAHTERA',
+      'LAPORAN CABANG',
+      'Data Export',
+    ],
+    headers: [
+      'NO.',
+      'KODE CABANG',
+      'NAMA CABANG',
+      'KETERANGAN',
+      'STATUS AKTIF',
+      'MODIFIED BY',
+      'CREATED AT',
+      'UPDATED AT',
+    ],
+    columnWidths: [5, 15, 30, 30, 15, 20, 20, 20],
+    mapRow: (row: CabangExportRow, rowNumber: number) => [
+      rowNumber,
+      row.kodecabang,
+      row.nama,
+      row.keterangan,
+      row.text,
+      row.modifiedby,
+      row.created_at,
+      row.updated_at,
+    ],
+  };
+
   async exportToExcel(data: any[]) {
     const workbook = new Workbook();
     const worksheet = workbook.addWorksheet('Data Export');
@@ -689,5 +789,21 @@ export class CabangService {
     await workbook.xlsx.writeFile(tempFilePath);
 
     return tempFilePath;
+  }
+
+  /** Data LaporanCabang.mrt: baris view yang lolos filter & sort grid. */
+  async loadReportData(
+    params: Pick<FindAllParams, 'search' | 'filters' | 'sort'>,
+    { username, judullaporan }: { username: string; judullaporan?: string },
+    db: Knex,
+  ) {
+    const rows = await this.buildExportQuery(params, db)
+      .clearSelect()
+      .select('a.*');
+    return withReportMeta(rows, {
+      username,
+      judullaporan,
+      defaultTitle: 'Laporan Cabang',
+    });
   }
 }

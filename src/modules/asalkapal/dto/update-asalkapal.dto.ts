@@ -1,18 +1,8 @@
 import { z } from 'zod';
+import { CreateAsalKapalSchema } from './create-asalkapal.dto';
 
-export const UpdateAsalKapalSchema = z.object({
-  nominal: z.string(),
-  keterangan: z.string(),
-  statusaktif: z.string()
-    .min(0, { message: 'statusaktif must be a non-negative integer' }),
-  cabang_id: z
-    .string()
-    .min(1, { message: 'cabang_id wajib diisi' }),
-  container_id: z
-    .string()
-    .min(1, { message: 'container_id wajib diisi' }),
-  info: z.string().nullable().optional(),
-  modifiedby: z.string().nullable().optional(),
+export const UpdateAsalKapalSchema = CreateAsalKapalSchema.extend({
+  id: z.string().optional(),
 });
 
 export type UpdateAsalKapalDto = z.infer<typeof UpdateAsalKapalSchema>;

@@ -156,7 +156,6 @@ const SKIP_MODULES = [
   // Non-CRUD utility / detail modules (managed via their header, or not a CRUD
   // entity) — exempt from full create/findAll/update/delete validation.
   'emailvalidation',
-  'relasi',
   'panjarmuatandetail',
   'penerimaanemkldetail',
   'pengeluaranemkldetail',

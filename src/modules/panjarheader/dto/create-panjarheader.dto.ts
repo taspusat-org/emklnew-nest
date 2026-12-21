@@ -1,70 +1,142 @@
 import { z } from 'zod';
+import { formatDateToSQL } from 'src/utils/utils.service';
 
-const idBaris = z.union([z.string(), z.number()]).nullable().optional();
+/**
+ * Batas angka estimasi/nominal detail: maksimal 16 digit sebelum titik
+ * desimal, 2 digit sesudahnya (kolom `numeric` tanpa presisi, tetapi grid dan
+ * laporan menampilkan dua desimal).
+ */
+const ANGKA_PATTERN = /^\d{1,16}(\.\d{1,2})?$/;
 
-const nominalWajib = (label: string) =>
-  z
-    .union([z.string(), z.number()])
-    .refine((val) => String(val ?? '').trim() !== '', {
-      message: `${label} WAJIB DIISI`,
-    });
-
-const baseFields = {
-  tglbukti: z
-    .string({ message: 'TGL BUKTI WAJIB DIISI' })
-    .nonempty({ message: 'TGL BUKTI WAJIB DIISI' }),
-
-  jenisorder_id: z
-    .string({
-      required_error: 'JENIS ORDER WAJIB DIISI',
-    })
-    .min(1, { message: 'JENIS ORDER WAJIB DIISI' }),
-  jenisorder_nama: z.string().nullable().optional(),
-
-  biayaemkl_id: z
-    .string({
-      required_error: 'BIAYA EMKL WAJIB DIISI',
-    })
-    .min(1, { message: 'BIAYA EMKL WAJIB DIISI' }),
-  biayaemkl_nama: z.string().nullable().optional(),
-
-  keterangan: z
-    .string({ message: 'KETERANGAN WAJIB DIISI' })
-    .nonempty({ message: 'KETERANGAN WAJIB DIISI' }),
-
-  info: z.string().nullable().optional(),
-  modifiedby: z.string().max(200).optional(),
+/**
+ * Estimasi/nominal tiba sebagai teks terformat dari InputCurrency
+ * ("100,000.00") atau angka. Mengembalikan teks angka baku dua desimal
+ * ("100000.00"), atau null bila bukan angka >= 0 yang valid. Dipakai DTO
+ * (validasi) dan service (nilai yang disimpan), karena ZodValidationPipe
+ * mengembalikan nilai mentah. Sengaja teks, bukan Number/parseFloat: presisi
+ * numeric PG tetap utuh, dan "12abc" ditolak (parseFloat akan menerimanya).
+ */
+export const normalizeAngka = (value: unknown): string | null => {
+  if (value === null || value === undefined) return null;
+  const cleaned = String(value).trim().replace(/,/g, '');
+  if (!ANGKA_PATTERN.test(cleaned)) return null;
+  const [intPart, decPart = ''] = cleaned.split('.');
+  return `${intPart.replace(/^0+(?=\d)/, '')}.${decPart.padEnd(2, '0')}`;
 };
 
-const baseDetailsFields = z.object({
+const requiredText = (label: string) =>
+  z
+    .string({
+      required_error: `${label} WAJIB DIISI`,
+      invalid_type_error: `${label} WAJIB DIISI`,
+    })
+    .trim()
+    .min(1, { message: `${label} WAJIB DIISI` });
+
+/** Estimasi/nominal: wajib, angka valid, lebih dari 0. */
+const angkaPositif = (label: string) =>
+  z
+    .union([z.string(), z.number()], {
+      required_error: `${label} WAJIB DIISI`,
+      invalid_type_error: `${label} WAJIB DIISI`,
+    })
+    .superRefine((value, ctx) => {
+      const raw = String(value).trim();
+      const normalized = normalizeAngka(raw);
+      if (raw === '') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${label} WAJIB DIISI`,
+        });
+      } else if (raw.startsWith('-')) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${label} TIDAK BOLEH NEGATIF`,
+        });
+      } else if (normalized === null) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${label} HARUS ANGKA, MAKSIMAL 16 DIGIT DAN 2 DESIMAL`,
+        });
+      } else if (Number(normalized) === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `${label} HARUS LEBIH DARI 0`,
+        });
+      }
+    });
+
+/** id baris: string (uuid v7 / id lama hasil migrasi), atau kosong untuk baris baru. */
+const idBaris = z.union([z.string(), z.number()]).nullable().optional();
+
+export const PanjarDetailSchema = z.object({
   id: idBaris,
+  // Kolom bantu form (tidak disimpan dari body; service mengisinya sendiri).
   nobukti: z.string().nullable().optional(),
   panjar_id: idBaris,
-
-  // Kolom bantu form (tidak disimpan) — hanya boleh tidak menggagalkan payload.
   orderanmuatan_id: idBaris,
-  orderanmuatan_nobukti: z
-    .string({ message: 'ORDERAN MUATAN WAJIB DIISI' })
-    .nonempty({ message: 'ORDERAN MUATAN WAJIB DIISI' }),
-
-  estimasi: nominalWajib('ESTIMASI'),
-  nominal: nominalWajib('NOMINAL'),
-
-  keterangan: z.string().nullable().optional(),
+  orderanmuatan_nobukti: requiredText('ORDERAN MUATAN'),
+  estimasi: angkaPositif('ESTIMASI'),
+  nominal: angkaPositif('NOMINAL'),
+  keterangan: z.string().trim().nullable().optional(),
   info: z.string().nullable().optional(),
 });
 
-export const CreatePanjarHeaderSchema = z.object({
-  ...baseFields,
-  details: z.array(baseDetailsFields).min(1),
-});
-export type CreatePanjarheaderDto = z.infer<typeof CreatePanjarHeaderSchema>;
+export type PanjarDetailDto = z.infer<typeof PanjarDetailSchema>;
 
-export const UpdatePanjarHeaderSchema = z.object({
-  ...baseFields,
-  details: z.array(baseDetailsFields).min(1),
-  // id header selalu string: baris lama hasil migrasi ('7', '8', ...) maupun
-  // baris baru (uuid v7) sama-sama tersimpan sebagai text.
-  id: z.string({ required_error: 'Id wajib diisi untuk update' }),
+/**
+ * Detail boleh kosong (header tanpa rincian = total 0). Array WAJIB dikirim:
+ * array kosong berarti "hapus semua detail", jadi tidak boleh tertukar dengan
+ * field yang lupa dikirim. Orderan yang sama dua kali dalam satu panjar ditolak
+ * di baris keduanya.
+ */
+const detailsSchema = z
+  .array(PanjarDetailSchema, {
+    required_error: 'DETAIL WAJIB DIKIRIM',
+    invalid_type_error: 'DETAIL WAJIB DIKIRIM',
+  })
+  .superRefine((rows, ctx) => {
+    const seen = new Map<string, number>();
+    rows.forEach((row, index) => {
+      const key = String(row?.orderanmuatan_nobukti ?? '')
+        .trim()
+        .toUpperCase();
+      if (!key) return;
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [index, 'orderanmuatan_nobukti'],
+          message: `ORDERAN MUATAN ${key} SUDAH ADA DI BARIS ${(seen.get(key) ?? 0) + 1}`,
+        });
+      } else {
+        seen.set(key, index);
+      }
+    });
+  });
+
+/**
+ * Field form Panjar Biaya; aturan create dan update sama. Nomor bukti tidak
+ * diterima dari form: diterbitkan saat create (running number) dan tidak
+ * berubah saat update.
+ */
+export const PanjarHeaderFieldsSchema = z.object({
+  // Refine tetap jalan walau min(1) gagal; nilai kosong cukup dilaporkan
+  // sekali sebagai WAJIB DIISI.
+  tglbukti: requiredText('TGL BUKTI').refine(
+    (value) => value === '' || formatDateToSQL(value) !== null,
+    { message: 'TGL BUKTI TIDAK VALID (DD-MM-YYYY)' },
+  ),
+  jenisorder_id: requiredText('JENIS ORDER'),
+  jenisorder_nama: z.string().nullable().optional(),
+  biayaemkl_id: requiredText('BIAYA EMKL'),
+  biayaemkl_nama: z.string().nullable().optional(),
+  keterangan: requiredText('KETERANGAN'),
+  details: detailsSchema,
+  nobukti: z.string().nullable().optional(),
+  info: z.string().nullable().optional(),
+  modifiedby: z.string().nullable().optional(),
 });
-export type UpdatePanjarheaderDto = z.infer<typeof UpdatePanjarHeaderSchema>;
+
+export const CreatePanjarHeaderSchema = PanjarHeaderFieldsSchema;
+
+export type CreatePanjarHeaderDto = z.infer<typeof CreatePanjarHeaderSchema>;
