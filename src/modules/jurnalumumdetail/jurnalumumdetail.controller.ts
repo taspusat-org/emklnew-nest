@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { JurnalumumdetailService } from './jurnalumumdetail.service';
 import { CreateJurnalumumdetailDto } from './dto/create-jurnalumumdetail.dto';
@@ -69,6 +70,7 @@ export class JurnalumumdetailController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch marketing orderan in controller',
       );

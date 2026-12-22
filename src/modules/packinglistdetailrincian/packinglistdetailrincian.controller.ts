@@ -7,6 +7,7 @@ import {
   Param,
   Delete,
   Query,
+  HttpException,
 } from '@nestjs/common';
 import { PackinglistdetailrincianService } from './packinglistdetailrincian.service';
 import { CreatePackinglistdetailrincianDto } from './dto/create-packinglistdetailrincian.dto';
@@ -80,6 +81,7 @@ export class PackinglistdetailrincianController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch packinglist detail rincian in controller',
       );

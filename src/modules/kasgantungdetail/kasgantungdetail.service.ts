@@ -1,6 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { UpdateKasgantungdetailDto } from './dto/update-kasgantungdetail.dto';
-import { withUuidV7, tandatanya, UtilsService } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  tandatanya,
+  UtilsService,
+} from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -181,14 +186,14 @@ export class KasgantungdetailService {
     search?: string,
   ): void {
     if (search) {
-      const sanitized = String(search).replace(/\[/g, '[[]').trim();
+      const sanitized = String(search).trim();
 
       qb.where((builder: any) => {
         KasgantungdetailService.SEARCHABLE_COLUMNS.forEach((field) => {
           builder.orWhere(
             this.filterExpression(trx, field),
             'ilike',
-            `%${sanitized}%`,
+            `%${escapeLike(sanitized)}%`,
           );
         });
       });
@@ -201,8 +206,12 @@ export class KasgantungdetailService {
       if (!KasgantungdetailService.FILTERABLE_COLUMNS.has(key)) continue;
       if (value === null || value === undefined || value === '') continue;
 
-      const sanitized = String(value).replace(/\[/g, '[[]');
-      qb.andWhere(this.filterExpression(trx, key), 'ilike', `%${sanitized}%`);
+      const sanitized = String(value);
+      qb.andWhere(
+        this.filterExpression(trx, key),
+        'ilike',
+        `%${escapeLike(sanitized)}%`,
+      );
     }
   }
 
@@ -309,6 +318,9 @@ export class KasgantungdetailService {
         },
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error in findAll Kas Gantung Detail', error);
       throw new Error(error);
     }

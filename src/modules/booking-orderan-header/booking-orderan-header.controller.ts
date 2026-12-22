@@ -190,6 +190,7 @@ export class BookingOrderanHeaderController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch booking orderan header',
       );
@@ -476,6 +477,7 @@ export class BookingOrderanHeaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

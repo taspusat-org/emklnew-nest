@@ -18,9 +18,14 @@ const baseFields = {
     .string({ message: 'NO BUKTI ORDERAN WAJIB DIISI' })
     .nonempty({ message: 'NO BUKTI ORDERAN WAJIB DIISI' }),
 
+  // Terima string MAUPUN angka. Form mengirim string hasil InputCurrency,
+  // sedangkan pemanggil API wajar mengirim angka — z.string() saja menolaknya
+  // dengan "expected string, received number". Pola union-nya sama dengan
+  // filters di DTO export/report.
   nominal: z
-    .string({ message: 'NOMINAL WAJIB DIISI' })
-    .nonempty({ message: 'NOMINAL WAJIB DIISI' }),
+    .union([z.string(), z.number()], { message: 'NOMINAL WAJIB DIISI' })
+    .transform((v) => String(v))
+    .refine((v) => v.trim().length > 0, { message: 'NOMINAL WAJIB DIISI' }),
 
   shipper_id: z
     .string({

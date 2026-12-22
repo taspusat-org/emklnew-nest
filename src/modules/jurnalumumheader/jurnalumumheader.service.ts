@@ -19,6 +19,7 @@ import {
   calculateItemIndex,
   getFetchedPages,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -251,10 +252,10 @@ export class JurnalumumheaderService {
           if (this.dateFields.includes(field)) {
             query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+            query.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           }
         });
       });
@@ -269,13 +270,13 @@ export class JurnalumumheaderService {
       if (this.dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'statusapproval' || key === 'statuscetak') {
         // FilterOptions mengirim parameter.id, bukan teks statusnya.
         qb.andWhere(`u.${key}_id`, sanitizedValue);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }

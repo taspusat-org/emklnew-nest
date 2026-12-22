@@ -12,6 +12,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { dbMssql } from 'src/common/utils/db';
@@ -66,7 +67,7 @@ export class CabangService {
   // JOIN ke `parameter` (`par`) untuk teks/memo status aktif. namacabang_hr
   // ditambahkan sebagai raw subquery di select masing-masing query.
   // Postgres tidak punya table hint → dihapus.
- 
+
   private applyFilters(
     qb: any,
     filters: Record<string, any>,
@@ -84,14 +85,18 @@ export class CabangService {
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
-            query.orWhereRaw(
-              "TO_CHAR(a.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
-            );
+            query.orWhereRaw("TO_CHAR(a.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
+              field,
+              `%${escapeLike(sanitizedValue)}%`,
+            ]);
           } else if (field === 'statusaktif') {
-            query.orWhere('a.text', 'ilike', `%${sanitizedValue}%`);
+            query.orWhere('a.text', 'ilike', `%${escapeLike(sanitizedValue)}%`);
           } else {
-            query.orWhere(`a.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `a.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -106,12 +111,12 @@ export class CabangService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(a.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'statusaktif') {
         qb.andWhere('a.statusaktif', sanitizedValue);
       } else {
-        qb.andWhere(`a.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`a.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -174,13 +179,15 @@ export class CabangService {
       const insertData = this.buildInsertData(createCabangDto, uuid);
       await trx(this.tableName).insert(insertData);
 
-      const newItem = await trx(`${this.viewName} as a`).where('a.id', uuid).first();
+      const newItem = await trx(`${this.viewName} as a`)
+        .where('a.id', uuid)
+        .first();
 
       const existingData = await trx(`${this.viewName} as a`)
         .where('id', newItem.id)
         .modify((qb) => this.applyFilters(qb, filters, search))
         .first();
-        
+
       let posisi: number;
       let totalItems: number;
 
@@ -196,7 +203,13 @@ export class CabangService {
           sortBy,
           sortDirection,
         );
-          console.log('existingData[posCol]', posCol, posDir, existingData,existingData[posCol])
+        console.log(
+          'existingData[posCol]',
+          posCol,
+          posDir,
+          existingData,
+          existingData[posCol],
+        );
 
         const resultposition = await trx(`${this.viewName} as a`)
           .count('* as posisi')
@@ -225,7 +238,9 @@ export class CabangService {
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
           sort: {
             sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
+            sortDirection: String(sortDirection).toLowerCase() as
+              | 'asc'
+              | 'desc',
           },
           isLookUp: false,
           useCustomOffset: true,
@@ -278,8 +293,14 @@ export class CabangService {
   }
 
   async findAll(
-    { search, filters, pagination, sort, 
-      isLookUp, useCustomOffset }: FindAllParams,
+    {
+      search,
+      filters,
+      pagination,
+      sort,
+      isLookUp,
+      useCustomOffset,
+    }: FindAllParams,
     trx: Knex.Transaction,
   ) {
     try {
@@ -491,7 +512,9 @@ export class CabangService {
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
           sort: {
             sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
+            sortDirection: String(sortDirection).toLowerCase() as
+              | 'asc'
+              | 'desc',
           },
           isLookUp: false,
           useCustomOffset: true,

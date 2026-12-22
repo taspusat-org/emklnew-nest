@@ -13,6 +13,7 @@ import {
   calculateItemIndex,
   getFetchedPages,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import * as fs from 'fs';
@@ -51,12 +52,12 @@ export class HargatruckingService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(vht.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
             query.orWhereRaw(`CAST(vht.?? AS TEXT) ILIKE ?`, [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           }
         });
@@ -71,12 +72,12 @@ export class HargatruckingService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(vht.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`vht.statusaktif_${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`vht.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`vht.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -176,7 +177,7 @@ export class HargatruckingService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -446,7 +447,7 @@ export class HargatruckingService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },

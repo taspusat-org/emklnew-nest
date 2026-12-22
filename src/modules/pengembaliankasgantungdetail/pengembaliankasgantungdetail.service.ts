@@ -8,7 +8,7 @@ import { Knex } from 'knex';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { normalizeNominal } from 'src/modules/pengembaliankasgantungheader/dto/create-pengembaliankasgantungheader.dto';
-import { UtilsService, withUuidV7 } from 'src/utils/utils.service';
+import { escapeLike, UtilsService, withUuidV7 } from 'src/utils/utils.service';
 
 type Filters = Record<string, string | number | null | undefined>;
 
@@ -149,20 +149,23 @@ export class PengembaliankasgantungdetailService {
   ): void {
     const where = mode === 'and' ? 'andWhereRaw' : 'orWhereRaw';
     if (this.DATE_COLUMNS.includes(key)) {
-      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [key, `%${value}%`]);
+      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [
+        key,
+        `%${escapeLike(value)}%`,
+      ]);
     } else if (this.DATETIME_COLUMNS.includes(key)) {
       qb[where]("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
         key,
-        `%${value}%`,
+        `%${escapeLike(value)}%`,
       ]);
     } else if (this.NUMERIC_COLUMNS.includes(key)) {
       // Grid menampilkan "1,250,000.00"; buang pemisah ribuan. Kolom numeric
       // wajib di-cast ke text (ilike numeric = "operator does not exist").
       const digits = value.replace(/,/g, '');
       if (!digits) return;
-      qb[where]('u.??::text ilike ?', [key, `%${digits}%`]);
+      qb[where]('u.??::text ilike ?', [key, `%${escapeLike(digits)}%`]);
     } else {
-      qb[where]('u.?? ilike ?', [key, `%${value}%`]);
+      qb[where]('u.?? ilike ?', [key, `%${escapeLike(value)}%`]);
     }
   }
 

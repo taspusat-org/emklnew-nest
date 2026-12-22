@@ -1,13 +1,29 @@
 import { z } from 'zod';
-import { isRecordExistCI } from 'src/utils/utils.service';
+import { isRecordExistCI, isRecordExist } from 'src/utils/utils.service';
 
 // ------------------------
 // 1. BASE FIELDS
 // ------------------------
 const baseFields = {
   nama: z.string().trim().min(1, { message: 'Nama Wajib Diisi' }).max(100),
-  keterangan: z.string().min(1, { message: 'Keterangan Wajib Diisi' }).max(100),
-  statusaktif: z.string().min(1, { message: 'Status Aktif Wajib Diisi' }),
+  // .trim() WAJIB sebelum .min(1): tanpa itu keterangan berisi spasi saja
+  // lolos, sama seperti `nama` di atas.
+  keterangan: z
+    .string()
+    .trim()
+    .min(1, { message: 'Keterangan Wajib Diisi' })
+    .max(100),
+  // Constraint FK ke tabel parameter sudah di-drop (lihat
+  // sql/drop-fk-modul-uji.sql), jadi id status aktif yang tidak ada TIDAK lagi
+  // ditolak database. Pengecekannya pindah ke sini supaya tetap 400 dengan
+  // pesan di field-nya, bukan tersimpan diam-diam.
+  statusaktif: z
+    .string()
+    .trim()
+    .min(1, { message: 'Status Aktif Wajib Diisi' })
+    .refine(async (v) => await isRecordExist('id', v, 'parameter'), {
+      message: 'Status Aktif tidak valid',
+    }),
   // Hanya label tampilan dari lookup; ikut dikirim form, tidak disimpan.
   statusaktif_text: z.string().nullable().optional(),
   // modifiedby diisi di backend, optional di request body

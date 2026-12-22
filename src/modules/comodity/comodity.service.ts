@@ -12,6 +12,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { dbMssql } from 'src/common/utils/db';
@@ -58,11 +59,7 @@ export class ComodityService {
   private baseQuery(trx: any) {
     return trx
       .from(trx.raw(`${this.tableName} as jo`))
-      .leftJoin(
-        trx.raw('parameter as par'),
-        'jo.statusaktif',
-        'par.id',
-      );
+      .leftJoin(trx.raw('parameter as par'), 'jo.statusaktif', 'par.id');
   }
 
   private applyFilters(
@@ -82,15 +79,23 @@ export class ComodityService {
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
-            query.orWhereRaw("TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-              field,
-              `%${sanitizedValue}%`,
-            ]);
+            query.orWhereRaw(
+              "TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+              [field, `%${escapeLike(sanitizedValue)}%`],
+            );
           } else if (field === 'statusaktif') {
             // Cari berdasarkan teks status aktif (par.text), bukan id UUID.
-            query.orWhere('par.text', 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              'par.text',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else {
-            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `jo.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -105,13 +110,13 @@ export class ComodityService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(jo.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'statusaktif') {
         // Filter status aktif memakai id parameter (exact match).
         qb.andWhere('jo.statusaktif', sanitizedValue);
       } else {
-        qb.andWhere(`jo.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`jo.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -170,8 +175,12 @@ export class ComodityService {
           'jo.rate',
           'jo.statusaktif',
           'jo.modifiedby',
-          trx.raw("TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'par.memo as memo',
           'par.text as text',
           'par.text as statusaktif_text',
@@ -246,7 +255,9 @@ export class ComodityService {
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
           sort: {
             sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
+            sortDirection: String(sortDirection).toLowerCase() as
+              | 'asc'
+              | 'desc',
           },
           isLookUp: false,
           useCustomOffset: true,
@@ -326,8 +337,12 @@ export class ComodityService {
         'jo.rate',
         'jo.statusaktif',
         'jo.modifiedby',
-        trx.raw("TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-        trx.raw("TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+        trx.raw(
+          "TO_CHAR(jo.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+        ),
+        trx.raw(
+          "TO_CHAR(jo.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+        ),
         'par.memo as memo',
         'par.text as text',
         'par.text as statusaktif_text',
@@ -396,7 +411,6 @@ export class ComodityService {
         .orderBy('jo.keterangan', 'ASC');
 
       const data = await query;
-
 
       return data;
     } catch (error) {
@@ -515,7 +529,9 @@ export class ComodityService {
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
           sort: {
             sortBy,
-            sortDirection: String(sortDirection).toLowerCase() as 'asc' | 'desc',
+            sortDirection: String(sortDirection).toLowerCase() as
+              | 'asc'
+              | 'desc',
           },
           isLookUp: false,
           useCustomOffset: true,

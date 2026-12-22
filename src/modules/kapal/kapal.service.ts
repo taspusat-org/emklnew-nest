@@ -8,7 +8,14 @@ import {
 
 import { dbMssql } from 'src/common/utils/db';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, UtilsService, uuidV7, getFetchedPages, calculateItemIndex  } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  UtilsService,
+  uuidV7,
+  getFetchedPages,
+  calculateItemIndex,
+} from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import * as fs from 'fs';
@@ -48,12 +55,12 @@ export class KapalService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(vk.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
             query.orWhereRaw(`CAST(vk.?? AS TEXT) ILIKE ?`, [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           }
         });
@@ -68,12 +75,12 @@ export class KapalService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(vk.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`vk.statusaktif_${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`vk.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`vk.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -166,7 +173,7 @@ export class KapalService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -378,7 +385,7 @@ export class KapalService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -536,16 +543,8 @@ export class KapalService {
       'LAPORAN KAPAL',
       'Data Export',
     ],
-    headers: [
-      'NO.',
-      'NAMA',
-      'PELAYARAN',
-      'KETERANGAN',
-      'STATUS AKTIF',
-    ],
-    columnWidths: [
-      5, 25, 25, 50, 15,
-    ],
+    headers: ['NO.', 'NAMA', 'PELAYARAN', 'KETERANGAN', 'STATUS AKTIF'],
+    columnWidths: [5, 25, 25, 50, 15],
     columnFormats: [
       null, // NO.
       null, // NAMA

@@ -42,7 +42,10 @@ import {
 } from 'src/common/interfaces/all.interface';
 import { ExportJobService } from 'src/common/report/export-job.service';
 import { ReportJobService } from 'src/common/report/report-job.service';
-import { ReportAsalKapalDto, ReportAsalKapalSchema } from './dto/report-asalkapal.dto';
+import {
+  ReportAsalKapalDto,
+  ReportAsalKapalSchema,
+} from './dto/report-asalkapal.dto';
 
 const isLockTimeout = (error: any): boolean =>
   error?.code === '55P03' ||
@@ -195,7 +198,8 @@ export class AsalkapalController {
   @UseGuards(AuthGuard)
   @Post('report')
   report(
-    @Body(new ZodValidationPipe(ReportAsalKapalSchema)) body: ReportAsalKapalDto,
+    @Body(new ZodValidationPipe(ReportAsalKapalSchema))
+    body: ReportAsalKapalDto,
     @Req() req,
   ) {
     const { mrtName, search, filters, sortBy, sortDirection, judullaporan } =

@@ -14,6 +14,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { LocksService } from '../locks/locks.service';
@@ -59,10 +60,14 @@ export class GroupbiayaextraService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(ab.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
-            query.orWhere(`ab.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `ab.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -76,12 +81,12 @@ export class GroupbiayaextraService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(ab.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`ab.statusaktif_${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`ab.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`ab.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }

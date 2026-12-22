@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import {
   withUuidV7,
   formatDateToSQL,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { ScheduleKapalService } from '../schedule-kapal/schedule-kapal.service';
@@ -348,7 +349,7 @@ export class ScheduleDetailService {
           builder.orWhere(
             this.filterExpression(trx, field),
             'ilike',
-            `%${sanitized}%`,
+            `%${escapeLike(sanitized)}%`,
           );
         });
       });
@@ -363,7 +364,7 @@ export class ScheduleDetailService {
       qb.andWhere(
         this.filterExpression(trx, key),
         'ilike',
-        `%${String(value)}%`,
+        `%${escapeLike(value)}%`,
       );
     }
   }
@@ -488,6 +489,9 @@ export class ScheduleDetailService {
         },
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error in findAll Schedule Detail', error);
       throw new Error(error);
     }

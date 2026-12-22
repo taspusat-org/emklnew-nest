@@ -4,6 +4,7 @@ import {
   Injectable,
   InternalServerErrorException,
   OnModuleInit,
+  BadRequestException,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { CreatePengeluaranemklheaderDto } from './dto/create-pengeluaranemklheader.dto';
@@ -16,7 +17,12 @@ import * as path from 'path';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, tandatanya, UtilsService } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  tandatanya,
+  UtilsService,
+} from 'src/utils/utils.service';
 import { formatDateToSQL } from 'src/utils/utils.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { PengeluaranemkldetailService } from '../pengeluaranemkldetail/pengeluaranemkldetail.service';
@@ -137,6 +143,13 @@ export class PengeluaranemklheaderService implements OnModuleInit {
             .select('b.coa')
             .where('b.id', insertData.bank_id)
             .first();
+          // knex menolak binding undefined SEBELUM query jalan, jadi error-nya
+          // keluar sebagai 500 tanpa petunjuk field.
+          if (!String(data.format ?? '').trim()) {
+            throw new BadRequestException([
+              { path: ['format'], message: 'FORMAT WAJIB DIISI' },
+            ]);
+          }
           const parameter = await trx('parameter')
             .select(
               'grp',
@@ -447,17 +460,17 @@ export class PengeluaranemklheaderService implements OnModuleInit {
         (k) => !excludeSearchKeys.includes(k) && filters![k],
       );
       if (search) {
-        const sanitized = String(search).replace(/\$/g, '[[]').trim();
+        const sanitized = String(search).trim();
         query.where((qb) => {
           searchFields.forEach((field) => {
-            qb.orWhere(`u.${field}`, 'like', `%${sanitized}%`);
+            qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           });
         });
       }
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\$/g, '[[]');
+          const sanitizedValue = String(value);
           if (key === 'tglDari' || key === 'tglSampai' || key === 'ispenarikan')
             continue;
 
@@ -470,20 +483,44 @@ export class PengeluaranemklheaderService implements OnModuleInit {
             ) {
               query.andWhereRaw(
                 "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
-                [key, `%${sanitizedValue}%`],
+                [key, `%${escapeLike(sanitizedValue)}%`],
               );
             } else if (key === 'karyawan_nama') {
-              query.andWhere('k.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'k.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'bank_nama') {
-              query.andWhere('b.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'b.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'jenisseal_text') {
-              query.andWhere('j.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'j.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'jenisseal_id') {
-              query.andWhere('u.jenisseal_id', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'u.jenisseal_id',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'relasi_id') {
-              query.andWhere('ph.relasi_id', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'ph.relasi_id',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

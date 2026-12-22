@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -15,6 +16,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -49,7 +51,7 @@ export class DivisiService {
     const dateFields = ['created_at', 'updated_at'];
 
     if (search && filters && Object.keys(filters).length > 0) {
-      const sanitizedValue = String(search).trim();
+      const sanitizedValue = escapeLike(String(search).trim());
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
@@ -59,10 +61,14 @@ export class DivisiService {
             // jadi diam-diam tidak punya syarat apa pun lalu balas 0 baris.
             query.orWhereRaw(
               "to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
-            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `jo.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -73,15 +79,15 @@ export class DivisiService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const sanitizedValue = String(rawValue);
+      const sanitizedValue = escapeLike(String(rawValue));
       if (dateFields.includes(key)) {
         qb.andWhereRaw("to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
         // ✅ prefix jo. agar konsisten dengan alias view
-        qb.andWhere(`jo.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`jo.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -109,84 +115,127 @@ export class DivisiService {
         // Yang tampil di grid teksnya, bukan id parameter-nya.
         return { col: 'text', dir };
       default:
-        return { col: sortBy, dir };
+        return { col: sortBy || 'nama', dir };
     }
+  }
+
+  /**
+   * Posisi baris `id` pada urutan & filter grid, lalu jendela 5 halaman di
+   * sekitarnya — pola yang sama dengan DaftarBankService.buildGridWindow.
+   * row_number() memakai ORDER BY yang persis sama dengan findAll (termasuk
+   * tiebreaker `jo.id asc`), jadi nilai kembar dan NULL diperlakukan identik;
+   * COUNT(*) <= nilai tanpa tiebreaker memberi posisi yang sama untuk semua
+   * baris berisi nilai kembar sehingga sorotan mendarat di baris lain.
+   */
+  private async buildGridWindow(
+    id: string,
+    ctx: {
+      search?: string;
+      filters?: Record<string, any>;
+      sortBy?: string;
+      sortDirection?: string;
+      limit?: number | string;
+    },
+    db: any,
+  ): Promise<{
+    itemIndex: number;
+    pageNumber: number;
+    fetchedPages: number[];
+    pagedData: Record<number, any[]>;
+    rows: any[];
+  }> {
+    // limit bisa datang sebagai string dari query/body; tanpa Number() seluruh
+    // aritmetika halaman jadi perangkaian string ("0" + "10" = "010").
+    const limit = Number(ctx.limit) > 0 ? Number(ctx.limit) : 50;
+    const filters = ctx.filters ?? {};
+    const search = ctx.search ?? '';
+    const { col, dir } = this.resolvePositionOrder(
+      ctx.sortBy ?? 'nama',
+      ctx.sortDirection ?? 'asc',
+    );
+
+    const totalRow = await db(`${this.viewName} as jo`)
+      .count('jo.id as total')
+      .modify((qb: any) => this.applyFilters(qb, filters, search))
+      .first();
+    const totalItems = Number(totalRow?.total ?? 0);
+
+    // `dir` berasal dari whitelist ('asc' | 'desc'), aman diinterpolasi.
+    const ranked = db(`${this.viewName} as jo`)
+      .select(
+        'jo.id',
+        db.raw(
+          `row_number() over (order by jo.?? ${dir}, jo.id asc) as posisi`,
+          [col],
+        ),
+      )
+      .modify((qb: any) => this.applyFilters(qb, filters, search))
+      .as('x');
+    const rankRow = await db
+      .from(ranked)
+      .select('x.posisi')
+      .where('x.id', id)
+      .first();
+    // Baris tidak lolos filter yang sedang aktif -> arahkan ke halaman 1.
+    const posisi = Number(rankRow?.posisi ?? 1);
+
+    const pageNumber = Math.max(1, Math.ceil(posisi / limit));
+    const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+    const fetchedPages = getFetchedPages(pageNumber, totalPages);
+    const startPage = fetchedPages[0];
+    const endPage = fetchedPages[fetchedPages.length - 1];
+
+    const result = await this.findAll(
+      {
+        search,
+        filters,
+        pagination: {
+          page: startPage,
+          limit: (endPage - startPage + 1) * limit,
+          customOffset: (startPage - 1) * limit,
+        },
+        sort: { sortBy: ctx.sortBy ?? 'nama', sortDirection: dir },
+        isLookUp: false,
+        useCustomOffset: true,
+      },
+      db,
+    );
+
+    const rows = result?.data ?? [];
+    const pagedData: Record<number, any[]> = {};
+    fetchedPages.forEach((p, i) => {
+      pagedData[p] = rows.slice(i * limit, (i + 1) * limit);
+    });
+    const { zeroBasedIndex } = calculateItemIndex(posisi, fetchedPages, limit);
+
+    return {
+      itemIndex: Math.max(0, zeroBasedIndex),
+      pageNumber,
+      fetchedPages,
+      pagedData,
+      rows,
+    };
+  }
+
+  /**
+   * 23503 saat ADD/EDIT = id lookup (statusaktif) tidak ada di tabel parameter,
+   * jadi ini salah input client (400), bukan kegagalan sistem (500). Pada
+   * DELETE arti 23503 kebalikannya (masih dipakai data lain) dan ditangani
+   * lockAndDestroy.
+   */
+  private isForeignKeyError(error: unknown): boolean {
+    return (error as { code?: string })?.code === '23503';
   }
 
   async create(CreateDivisiDto: any, trx: any) {
     try {
-      const { sortBy, sortDirection, filters, search, page, limit, info } =
-        CreateDivisiDto;
-
       const uuid = await uuidV7(trx);
       const insertData = this.buildInsertData(CreateDivisiDto, uuid);
       await trx(this.tableName).insert(insertData);
       const newItem = await trx(this.viewName).where('id', uuid).first();
 
-      const existingData = await trx(`${this.viewName} as jo`)
-        .where('id', newItem.id)
-        .modify((qb) => this.applyFilters(qb, filters, search))
-        .first();
-
-      // 3. Hitung posisi & total dengan filter yang sama
-      let posisi: number;
-      let totalItems: number;
-
-      // totalItems selalu dihitung dengan filter — fix bug utama
-      const totalRecords = await trx(`${this.viewName} as jo`)
-        .count('id as total')
-        .modify((qb) => this.applyFilters(qb, filters, search))
-        .first();
-      totalItems = Number(totalRecords?.total ?? 0);
-
-      if (existingData) {
-        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
-          sortBy,
-          sortDirection,
-        );
-        const resultposition = await trx(`${this.viewName} as jo`)
-          .count('* as posisi')
-          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
-          .modify((qb) => this.applyFilters(qb, filters, search))
-          .first();
-
-        posisi = Number(resultposition?.posisi ?? 0);
-      } else {
-        posisi = 1;
-      }
-
-      // 4. Pagination
-      const pageNumber = Math.ceil(posisi / limit);
-      const totalPages = Math.ceil(totalItems / limit);
-      const fetchedPages = getFetchedPages(pageNumber, totalPages);
-
-      const startPage = fetchedPages[0];
-      const endPage = fetchedPages[fetchedPages.length - 1];
-      const customOffset = (startPage - 1) * limit;
-      const totalDataNeeded = (endPage - startPage + 1) * limit;
-
-      // 5. Fetch sekali, split di memory
-      const result = await this.findAll(
-        {
-          search: search || '',
-          filters: filters || {},
-          pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
-          isLookUp: false,
-          useCustomOffset: true,
-        },
-        trx,
-      );
-
-      const allFetchedData = result?.data ?? [];
-      const pagedData: Record<number, any[]> = {};
-      let dataIndex = 0;
-      fetchedPages.forEach((pageNum) => {
-        pagedData[pageNum] = allFetchedData.slice(dataIndex, dataIndex + limit);
-        dataIndex += limit;
-      });
-
-      const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
+      const { itemIndex, pageNumber, fetchedPages, pagedData, rows } =
+        await this.buildGridWindow(uuid, CreateDivisiDto, trx);
 
       // 6. Side-effects
       await this.logTrailService.create(
@@ -202,20 +251,38 @@ export class DivisiService {
         trx,
       );
 
-      await this.redisService.set(
-        `${this.tableName}-page-${pageNumber}`,
-        JSON.stringify(allFetchedData),
-      );
+      // Cache halaman ini cuma titipan: tidak ada pembaca `<tabel>-page-<n>` di
+      // backend, grid memakai `pagedData` dari respons ini. `REDIS_CLIENT` itu
+      // instance ioredis mentah (lihat redis.module.ts) — BUKAN RedisService
+      // yang menelan error — jadi tanpa try/catch, Redis yang mati atau menolak
+      // tulis menggagalkan SIMPAN yang sudah berhasil dan me-rollback transaksinya.
+      try {
+        await this.redisService.set(
+          `${this.tableName}-page-${pageNumber}`,
+          JSON.stringify(rows),
+        );
+      } catch (error) {
+        this.logger.warn(
+          `Gagal menulis cache halaman grid (diabaikan): ${error?.message}`,
+        );
+      }
 
       return {
         newItem,
-        itemIndex: itemIndex.zeroBasedIndex,
+        itemIndex,
         pageNumber,
         fetchedPages,
         pagedData,
       };
     } catch (error) {
-      throw new Error(`Error creating divisi: ${error.message}`);
+      if (error instanceof HttpException) throw error;
+      if (this.isForeignKeyError(error)) {
+        throw new BadRequestException([
+          { path: ['statusaktif'], message: 'Status Aktif tidak valid' },
+        ]);
+      }
+      this.logger.error('Error creating divisi', error?.stack);
+      throw new InternalServerErrorException('Failed to create divisi');
     }
   }
 
@@ -234,8 +301,11 @@ export class DivisiService {
       const { page = 1, limit = 0, customOffset } = pagination ?? {};
 
       const sortBy = sort?.sortBy || 'nama'; // fix: was 'creditlimit'
+      // Default WAJIB 'asc': ternary terbalik ('asc' ? asc : desc) membuat
+      // request tanpa sortDirection diam-diam turun, sehingga urutan grid dan
+      // urutan hitungan posisi tidak sama.
       const sortDirection =
-        sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+        sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
       const safeFilters = filters || {};
       // Count dari tabel BASE (divisi), bukan view vdivisi. View hanya
       // menambah kolom _text/_memo lewat LEFT JOIN ke parameter — LEFT JOIN tidak
@@ -337,10 +407,9 @@ export class DivisiService {
       const existedData = await trx(this.tableName).where('id', id).first();
 
       if (!existedData) {
-        throw new Error('Divisi not found');
+        throw new NotFoundException('DATA DIVISI TIDAK DITEMUKAN.');
       }
 
-      const { sortBy, sortDirection, filters, search, limit } = data;
       const insertData = this.buildInsertData(data);
       delete insertData.id;
       delete insertData.created_at;
@@ -360,71 +429,9 @@ export class DivisiService {
       // dengan filter aktif.
       const updatedItem = await trx(this.viewName).where('id', id).first();
 
-      const existingData = await trx(`${this.viewName} as jo`)
-        .where('id', updatedItem.id)
-        .modify((qb) => this.applyFilters(qb, filters, search))
-        .first();
+      const { itemIndex, pageNumber, fetchedPages, pagedData, rows } =
+        await this.buildGridWindow(id, data, trx);
 
-      // 3. Hitung posisi & total dengan filter yang sama
-      let posisi: number;
-      let totalItems: number;
-
-      // totalItems selalu dihitung dengan filter — fix bug utama
-      const totalRecords = await trx(`${this.viewName} as jo`)
-        .count('id as total')
-        .modify((qb) => this.applyFilters(qb, filters, search))
-        .first();
-      totalItems = Number(totalRecords?.total ?? 0);
-      if (existingData) {
-        // Sama seperti create: hitung posisi memakai kolom & arah yang sama
-        // dengan urutan tampil grid (kolom teks untuk status), bukan id UUID.
-        const { col: posCol, dir: posDir } = this.resolvePositionOrder(
-          sortBy,
-          sortDirection,
-        );
-        const resultposition = await trx(`${this.viewName} as jo`)
-          .count('* as posisi')
-          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
-          .modify((qb) => this.applyFilters(qb, filters, search))
-          .first();
-
-        posisi = Number(resultposition?.posisi ?? 0);
-      } else {
-        posisi = 1;
-      }
-
-      // 4. Pagination
-      const pageNumber = Math.ceil(posisi / limit);
-      const totalPages = Math.ceil(totalItems / limit);
-      const fetchedPages = getFetchedPages(pageNumber, totalPages);
-
-      const startPage = fetchedPages[0];
-      const endPage = fetchedPages[fetchedPages.length - 1];
-      const customOffset = (startPage - 1) * limit;
-      const totalDataNeeded = (endPage - startPage + 1) * limit;
-
-      // 5. Fetch sekali, split di memory
-      const result = await this.findAll(
-        {
-          search: search || '',
-          filters: filters || {},
-          pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
-          isLookUp: false,
-          useCustomOffset: true,
-        },
-        trx,
-      );
-
-      const allFetchedData = result?.data ?? [];
-      const pagedData: Record<number, any[]> = {};
-      let dataIndex = 0;
-      fetchedPages.forEach((pageNum) => {
-        pagedData[pageNum] = allFetchedData.slice(dataIndex, dataIndex + limit);
-        dataIndex += limit;
-      });
-
-      const itemIndex = calculateItemIndex(Number(posisi), fetchedPages, limit);
       await this.logTrailService.create(
         {
           namatabel: this.tableName,
@@ -438,25 +445,46 @@ export class DivisiService {
         trx,
       );
 
-      await this.redisService.set(
-        `${this.tableName}-page-${pageNumber}`,
-        JSON.stringify(allFetchedData),
-      );
+      // Lihat catatan di create(): tulis cache best-effort, Redis mati tidak
+      // boleh menggagalkan SIMPAN yang transaksinya sudah berhasil.
+      try {
+        await this.redisService.set(
+          `${this.tableName}-page-${pageNumber}`,
+          JSON.stringify(rows),
+        );
+      } catch (error) {
+        this.logger.warn(
+          `Gagal menulis cache halaman grid (diabaikan): ${error?.message}`,
+        );
+      }
       return {
         updatedItem,
-        itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
+        itemIndex,
         pageNumber,
         fetchedPages,
         pagedData,
       };
     } catch (error) {
-      console.error('Error updating Divisi:', error);
-      throw new Error('Failed to update Divisi');
+      if (error instanceof HttpException) throw error;
+      if (this.isForeignKeyError(error)) {
+        throw new BadRequestException([
+          { path: ['statusaktif'], message: 'Status Aktif tidak valid' },
+        ]);
+      }
+      this.logger.error('Error updating divisi', error?.stack);
+      throw new InternalServerErrorException('Failed to update divisi');
     }
   }
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
+      // lockAndDestroy memulangkan `true` (bukan error) saat baris tidak ada,
+      // sehingga tanpa cek ini DELETE id ngawur balas 200 "deleted".
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException('DATA DIVISI TIDAK DITEMUKAN.');
+      }
+
       const deletedData = await this.utilsService.lockAndDestroy(
         id,
         this.tableName,

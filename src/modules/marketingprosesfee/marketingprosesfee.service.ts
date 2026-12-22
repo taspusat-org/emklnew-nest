@@ -1,7 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { CreateMarketingprosesfeeDto } from './dto/create-marketingprosesfee.dto';
 import { UpdateMarketingprosesfeeDto } from './dto/update-marketingprosesfee.dto';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -158,6 +158,9 @@ export class MarketingprosesfeeService {
 
       return updatedData || insertedData;
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error inserted marketing proses fee in service: ${error.message}`,
       );
@@ -203,10 +206,10 @@ export class MarketingprosesfeeService {
         const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('p.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('q.nama', 'ilike', `%${sanitizedValue}%`);
-          // .orWhere('statuspotong.text', 'ilike', `%${sanitizedValue}%`);
-          // .orWhere('statusaktif.text', 'ilike', `%${sanitizedValue}%`)
+            .orWhere('p.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('q.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
+          // .orWhere('statuspotong.text', 'ilike', `%${escapeLike(sanitizedValue)}%`);
+          // .orWhere('statusaktif.text', 'ilike', `%${escapeLike(sanitizedValue)}%`)
         });
       }
 
@@ -219,11 +222,23 @@ export class MarketingprosesfeeService {
             } else if (key === 'statuspotongbiayakantor_nama') {
               query.andWhere(`statuspotong.id`, '=', sanitizedValue);
             } else if (key === 'marketing_nama') {
-              query.andWhere('p.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'jenisprosesfee_nama') {
-              query.andWhere('q.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'q.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -235,12 +250,14 @@ export class MarketingprosesfeeService {
         } else if (sort.sortBy === 'jenisprosesfee_nama') {
           query.orderBy('q.nama', sort.sortDirection);
         } else if (sort?.sortBy === 'statuspotongbiayakantor_nama') {
-          const memoExpr = '(CASE WHEN statuspotong.memo IS JSON THEN statuspotong.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statuspotong.memo IS JSON THEN statuspotong.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
         } else if (sort?.sortBy === 'statusaktif') {
-          const memoExpr = '(CASE WHEN statusaktif.memo IS JSON THEN statusaktif.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statusaktif.memo IS JSON THEN statusaktif.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
@@ -269,6 +286,9 @@ export class MarketingprosesfeeService {
         data: result,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error to findAll Marketing Proses Fee', error);
       throw new Error(error);
     }

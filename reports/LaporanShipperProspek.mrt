@@ -1,0 +1,999 @@
+{
+  "ReportVersion": "2024.3.6",
+  "ReportGuid": "1abf706079d54b51aed8cb7143340a94",
+  "ReportName": "Report",
+  "ReportAlias": "Report",
+  "ReportFile": "/reports/LaporanShipperProspek.mrt",
+  "ReportDescription": "14-10-2019",
+  "ReportCreated": "/Date(0+0700)/",
+  "ReportChanged": "/Date(1767686591000+0700)/",
+  "EngineVersion": "EngineV2",
+  "CalculationMode": "Interpretation",
+  "ReportUnit": "Millimeters",
+  "ScriptLanguage": "CSharp",
+  "PreviewSettings": 268435455,
+  "Styles": {
+    "0": {
+      "Ident": "StiTableStyle",
+      "Name": "Style1",
+      "BackColor": "255,255,255",
+      "GridColor": "220,220,220",
+      "WinLossPositive": "99,142,198"
+    }
+  },
+  "Dictionary": {
+    "DataSources": {
+      "0": {
+        "Ident": "StiDataTableSource",
+        "Name": "data",
+        "Alias": "data",
+        "Columns": {
+          "0": {
+            "Name": "id",
+            "NameInSource": "id",
+            "Alias": "id",
+            "Type": "System.String"
+          },
+          "1": {
+            "Name": "marketing_id",
+            "NameInSource": "marketing_id",
+            "Alias": "marketing_id",
+            "Type": "System.String"
+          },
+          "2": {
+            "Name": "marketing_id_text",
+            "NameInSource": "marketing_id_text",
+            "Alias": "marketing_id_text",
+            "Type": "System.String"
+          },
+          "3": {
+            "Name": "kodeprospek",
+            "NameInSource": "kodeprospek",
+            "Alias": "kodeprospek",
+            "Type": "System.String"
+          },
+          "4": {
+            "Name": "namashipperprospek",
+            "NameInSource": "namashipperprospek",
+            "Alias": "namashipperprospek",
+            "Type": "System.String"
+          },
+          "5": {
+            "Name": "parentshipper_id",
+            "NameInSource": "parentshipper_id",
+            "Alias": "parentshipper_id",
+            "Type": "System.String"
+          },
+          "6": {
+            "Name": "parentshipper_id_text",
+            "NameInSource": "parentshipper_id_text",
+            "Alias": "parentshipper_id_text",
+            "Type": "System.String"
+          },
+          "7": {
+            "Name": "namashipper",
+            "NameInSource": "namashipper",
+            "Alias": "namashipper",
+            "Type": "System.String"
+          },
+          "8": {
+            "Name": "npwp",
+            "NameInSource": "npwp",
+            "Alias": "npwp",
+            "Type": "System.String"
+          },
+          "9": {
+            "Name": "nik",
+            "NameInSource": "nik",
+            "Alias": "nik",
+            "Type": "System.String"
+          },
+          "10": {
+            "Name": "npwpnik",
+            "NameInSource": "npwpnik",
+            "Alias": "npwpnik",
+            "Type": "System.String"
+          },
+          "11": {
+            "Name": "nitku",
+            "NameInSource": "nitku",
+            "Alias": "nitku",
+            "Type": "System.String"
+          },
+          "12": {
+            "Name": "alamatfakturpajak",
+            "NameInSource": "alamatfakturpajak",
+            "Alias": "alamatfakturpajak",
+            "Type": "System.String"
+          },
+          "13": {
+            "Name": "alamatkantor",
+            "NameInSource": "alamatkantor",
+            "Alias": "alamatkantor",
+            "Type": "System.String"
+          },
+          "14": {
+            "Name": "namapemilik",
+            "NameInSource": "namapemilik",
+            "Alias": "namapemilik",
+            "Type": "System.String"
+          },
+          "15": {
+            "Name": "telp",
+            "NameInSource": "telp",
+            "Alias": "telp",
+            "Type": "System.String"
+          },
+          "16": {
+            "Name": "fax",
+            "NameInSource": "fax",
+            "Alias": "fax",
+            "Type": "System.String"
+          },
+          "17": {
+            "Name": "email",
+            "NameInSource": "email",
+            "Alias": "email",
+            "Type": "System.String"
+          },
+          "18": {
+            "Name": "website",
+            "NameInSource": "website",
+            "Alias": "website",
+            "Type": "System.String"
+          },
+          "19": {
+            "Name": "contactperson",
+            "NameInSource": "contactperson",
+            "Alias": "contactperson",
+            "Type": "System.String"
+          },
+          "20": {
+            "Name": "notelp",
+            "NameInSource": "notelp",
+            "Alias": "notelp",
+            "Type": "System.String"
+          },
+          "21": {
+            "Name": "creditterm",
+            "NameInSource": "creditterm",
+            "Alias": "creditterm",
+            "Type": "System.String"
+          },
+          "22": {
+            "Name": "prosedurpenagihan",
+            "NameInSource": "prosedurpenagihan",
+            "Alias": "prosedurpenagihan",
+            "Type": "System.String"
+          },
+          "23": {
+            "Name": "syaratpenagihan",
+            "NameInSource": "syaratpenagihan",
+            "Alias": "syaratpenagihan",
+            "Type": "System.String"
+          },
+          "24": {
+            "Name": "pickeuangan",
+            "NameInSource": "pickeuangan",
+            "Alias": "pickeuangan",
+            "Type": "System.String"
+          },
+          "25": {
+            "Name": "notelpkeuangan",
+            "NameInSource": "notelpkeuangan",
+            "Alias": "notelpkeuangan",
+            "Type": "System.String"
+          },
+          "26": {
+            "Name": "latarbelakangkepemilikankantor",
+            "NameInSource": "latarbelakangkepemilikankantor",
+            "Alias": "latarbelakangkepemilikankantor",
+            "Type": "System.String"
+          },
+          "27": {
+            "Name": "jenisusaha",
+            "NameInSource": "jenisusaha",
+            "Alias": "jenisusaha",
+            "Type": "System.String"
+          },
+          "28": {
+            "Name": "volumeperbulan",
+            "NameInSource": "volumeperbulan",
+            "Alias": "volumeperbulan",
+            "Type": "System.String"
+          },
+          "29": {
+            "Name": "kompetitor",
+            "NameInSource": "kompetitor",
+            "Alias": "kompetitor",
+            "Type": "System.String"
+          },
+          "30": {
+            "Name": "referensi",
+            "NameInSource": "referensi",
+            "Alias": "referensi",
+            "Type": "System.String"
+          },
+          "31": {
+            "Name": "usercabang",
+            "NameInSource": "usercabang",
+            "Alias": "usercabang",
+            "Type": "System.String"
+          },
+          "32": {
+            "Name": "tgltransfer",
+            "NameInSource": "tgltransfer",
+            "Alias": "tgltransfer",
+            "Type": "System.String"
+          },
+          "33": {
+            "Name": "nominalplafon",
+            "NameInSource": "nominalplafon",
+            "Alias": "nominalplafon",
+            "Type": "System.String"
+          },
+          "34": {
+            "Name": "initial",
+            "NameInSource": "initial",
+            "Alias": "initial",
+            "Type": "System.String"
+          },
+          "35": {
+            "Name": "tipe",
+            "NameInSource": "tipe",
+            "Alias": "tipe",
+            "Type": "System.String"
+          },
+          "36": {
+            "Name": "transferdari",
+            "NameInSource": "transferdari",
+            "Alias": "transferdari",
+            "Type": "System.String"
+          },
+          "37": {
+            "Name": "atasnama",
+            "NameInSource": "atasnama",
+            "Alias": "atasnama",
+            "Type": "System.String"
+          },
+          "38": {
+            "Name": "norekening",
+            "NameInSource": "norekening",
+            "Alias": "norekening",
+            "Type": "System.String"
+          },
+          "39": {
+            "Name": "bank",
+            "NameInSource": "bank",
+            "Alias": "bank",
+            "Type": "System.String"
+          },
+          "40": {
+            "Name": "keterangan",
+            "NameInSource": "keterangan",
+            "Alias": "keterangan",
+            "Type": "System.String"
+          },
+          "41": {
+            "Name": "statusaktif",
+            "NameInSource": "statusaktif",
+            "Alias": "statusaktif",
+            "Type": "System.String"
+          },
+          "42": {
+            "Name": "statusaktif_text",
+            "NameInSource": "statusaktif_text",
+            "Alias": "statusaktif_text",
+            "Type": "System.String"
+          },
+          "43": {
+            "Name": "modifiedby",
+            "NameInSource": "modifiedby",
+            "Alias": "modifiedby",
+            "Type": "System.String"
+          },
+          "44": {
+            "Name": "created_at",
+            "NameInSource": "created_at",
+            "Alias": "created_at",
+            "Type": "System.String"
+          },
+          "45": {
+            "Name": "updated_at",
+            "NameInSource": "updated_at",
+            "Alias": "updated_at",
+            "Type": "System.String"
+          },
+          "46": {
+            "Name": "judullaporan",
+            "NameInSource": "judullaporan",
+            "Alias": "judullaporan",
+            "Type": "System.String"
+          },
+          "47": {
+            "Name": "usercetak",
+            "NameInSource": "usercetak",
+            "Alias": "usercetak",
+            "Type": "System.String"
+          },
+          "48": {
+            "Name": "tglcetak",
+            "NameInSource": "tglcetak",
+            "Alias": "tglcetak",
+            "Type": "System.String"
+          },
+          "49": {
+            "Name": "judul",
+            "NameInSource": "judul",
+            "Alias": "judul",
+            "Type": "System.String"
+          }
+        },
+        "NameInSource": "Data.data"
+      },
+      "1": {
+        "Ident": "StiDataTableSource",
+        "Name": "detail",
+        "Alias": "detail",
+        "NameInSource": "Data.detail"
+      }
+    },
+    "Relations": {
+      "0": {
+        "Name": "penerimaan",
+        "ChildColumns": {
+          "0": "relationId"
+        },
+        "ParentColumns": {
+          "0": "combo"
+        },
+        "NameInSource": "penerimaan_combo",
+        "Alias": "penerimaan"
+      },
+      "1": {
+        "Name": "data",
+        "ChildColumns": {
+          "0": "relationId"
+        },
+        "ParentColumns": {
+          "0": "detail"
+        },
+        "NameInSource": "data_detail",
+        "Alias": "data",
+        "ParentSource": "data"
+      }
+    }
+  },
+  "Pages": {
+    "0": {
+      "Ident": "StiPage",
+      "Name": "Page1",
+      "Guid": "49c519741dad4a89981d644d00fedc94",
+      "Interaction": {
+        "Ident": "StiInteraction"
+      },
+      "Border": ";;2;;;;;solid:Black",
+      "Brush": "solid:",
+      "Components": {
+        "0": {
+          "Ident": "StiPageFooterBand",
+          "Name": "PageFooterBand1",
+          "CanGrow": true,
+          "ClientRectangle": "0,283.9,202.1,5",
+          "ComponentPlacement": "pf.Page1",
+          "Interaction": {
+            "Ident": "StiInteraction"
+          },
+          "Border": ";;;;;;;solid:Black",
+          "Brush": "solid:",
+          "Components": {
+            "0": {
+              "Ident": "StiText",
+              "Name": "Text9",
+              "Guid": "6d9e86303b0938a965c4f0184ff8c527",
+              "CanGrow": true,
+              "ClientRectangle": "172,1,30.08,4.06",
+              "ComponentPlacement": "pf.PageFooterBand1",
+              "Enabled": false,
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "MaxNumberOfLines": 6,
+              "Text": {
+                "Value": "Hal:{PageNumber} dari {TotalPageCount}"
+              },
+              "HorAlignment": "Right",
+              "Font": "Tahoma;;;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "Margins": {
+                "Left": 0,
+                "Right": 2,
+                "Top": 0,
+                "Bottom": 0
+              },
+              "Type": "Expression"
+            },
+            "1": {
+              "Ident": "StiHorizontalLinePrimitive",
+              "Name": "HorizontalLinePrimitive5",
+              "Guid": "17beda2d1f61a7fc5234793f87796ee2",
+              "ClientRectangle": "0,0,202,0.254",
+              "ComponentPlacement": "pf.PageFooterBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "StartCap": ";;;",
+              "EndCap": ";;;"
+            }
+          }
+        },
+        "1": {
+          "Ident": "StiHeaderBand",
+          "Name": "HeaderBand1",
+          "Guid": "dc01f612559e136b62d87cf4817ec9ff",
+          "CanGrow": true,
+          "ClientRectangle": "0,4,202.1,37",
+          "ComponentPlacement": "h.ap.Page1",
+          "Interaction": {
+            "Ident": "StiInteraction"
+          },
+          "Border": ";;;;;;;solid:Black",
+          "Brush": "solid:",
+          "Components": {
+            "0": {
+              "Ident": "StiText",
+              "Name": "Text8",
+              "Guid": "6a5bddd823c768ede8bc368f4c6b82e3",
+              "ClientRectangle": "62.04,2.2,87.24,6",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "{data.judul}"
+              },
+              "HorAlignment": "Center",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;10;Bold;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:0,0,0",
+              "Type": "DataColumn"
+            },
+            "1": {
+              "Ident": "StiText",
+              "Name": "Text13",
+              "Guid": "479f70d7e5185468a529d90849c76e0c",
+              "ClientRectangle": "62.04,8.5,87.24,6",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "{data.judullaporan}"
+              },
+              "HorAlignment": "Center",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;10;Bold;",
+              "Border": ";;2;;;;;solid:0,0,0",
+              "Brush": "solid:",
+              "TextBrush": "solid:0,0,0",
+              "Type": "DataColumn"
+            },
+            "2": {
+              "Ident": "StiText",
+              "Name": "Text18",
+              "Guid": "0c509b134cb3dd5499a90ee1185b1aa7",
+              "ClientRectangle": "80.9,14,121.2,3.9",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "{data.tglcetak}"
+              },
+              "HorAlignment": "Right",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;Italic;",
+              "Border": ";;2;;;;;solid:0,0,0",
+              "Brush": "solid:",
+              "TextBrush": "solid:0,0,0",
+              "Margins": {
+                "Left": 0,
+                "Right": 2,
+                "Top": 0,
+                "Bottom": 0
+              },
+              "Type": "DataColumn"
+            },
+            "3": {
+              "Ident": "StiText",
+              "Name": "Text51",
+              "Guid": "9bb95b7a50929a76dcc88c2c382d9ca4",
+              "ClientRectangle": "95.7,18.9,106.7,4.1",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "Hal : {PageNumber} dari {TotalPageCount}"
+              },
+              "HorAlignment": "Right",
+              "Font": "Tahoma;;Italic;",
+              "Border": ";;2;;;;;solid:0,0,0",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "Type": "Expression"
+            },
+            "4": {
+              "Ident": "StiText",
+              "Name": "Text16",
+              "Guid": "0673dbeb41fb700c1bee5d7e9fc1f541",
+              "ClientRectangle": "2.8,18.9,102.4,4.1",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "{data.usercetak}"
+              },
+              "Font": "Tahoma;;Italic;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "Type": "DataColumn"
+            },
+            "5": {
+              "Ident": "StiText",
+              "Name": "TextHdrUR0",
+              "Guid": "e9294bf1b000492c95bfafea843a8c90",
+              "ClientRectangle": "0.0,29.5,8.0,8",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "No."
+              },
+              "HorAlignment": "Center",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;Bold;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Type": "Expression",
+              "ShrinkFontToFit": true
+            },
+            "6": {
+              "Ident": "StiText",
+              "Name": "TextHdrUR1",
+              "Guid": "5665f7a0529b4fd7a5dbb06ddcbea615",
+              "ClientRectangle": "8.0,29.5,28.0,8",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "KODE PROSPEK"
+              },
+              "HorAlignment": "Center",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;Bold;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Type": "Expression",
+              "ShrinkFontToFit": true
+            },
+            "7": {
+              "Ident": "StiText",
+              "Name": "TextHdrUR2",
+              "Guid": "6733375833e34db086a4c349db7ca078",
+              "ClientRectangle": "36.0,29.5,62.0,8",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "NAMA CALON PELANGGAN"
+              },
+              "HorAlignment": "Center",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;Bold;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Type": "Expression",
+              "ShrinkFontToFit": true
+            },
+            "8": {
+              "Ident": "StiText",
+              "Name": "TextHdrUR3",
+              "Guid": "adc933f12b254b719b63fd0d67a29920",
+              "ClientRectangle": "98.0,29.5,44.0,8",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "MARKETING"
+              },
+              "HorAlignment": "Center",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;Bold;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Type": "Expression",
+              "ShrinkFontToFit": true
+            },
+            "9": {
+              "Ident": "StiText",
+              "Name": "TextHdrUR4",
+              "Guid": "232d726f30d1485881100f0f6217cbd7",
+              "ClientRectangle": "142.0,29.5,30.0,8",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "TELP"
+              },
+              "HorAlignment": "Center",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;Bold;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Type": "Expression",
+              "ShrinkFontToFit": true
+            },
+            "10": {
+              "Ident": "StiText",
+              "Name": "TextHdrUR5",
+              "Guid": "107552db1fe74ef29cce6beceaf2aa21",
+              "ClientRectangle": "172.0,29.5,30.0,8",
+              "ComponentPlacement": "h.ap.HeaderBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "Text": {
+                "Value": "STATUS AKTIF"
+              },
+              "HorAlignment": "Center",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;Bold;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Type": "Expression",
+              "ShrinkFontToFit": true
+            }
+          }
+        },
+        "2": {
+          "Ident": "StiDataBand",
+          "Name": "DataBand1",
+          "CanGrow": true,
+          "ClientRectangle": "0,49,202.1,10",
+          "ComponentPlacement": "d.Page1",
+          "Expressions": {
+            "0": {
+              "Name": "CountData"
+            }
+          },
+          "Interaction": {
+            "Ident": "StiBandInteraction"
+          },
+          "Border": ";;;;;;;solid:Black",
+          "Brush": "solid:",
+          "Components": {
+            "0": {
+              "Ident": "StiText",
+              "Name": "TextDataUR0",
+              "Guid": "b020a9dad9014fbc9cbadd86218bc9be",
+              "CanGrow": true,
+              "ClientRectangle": "0.0,-0.5,8.0,10",
+              "ComponentPlacement": "d.DataBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "MaxNumberOfLines": 6,
+              "Text": {
+                "Value": "{Line}"
+              },
+              "HorAlignment": "Center",
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "ShrinkFontToFit": true,
+              "ShrinkFontToFitMinimumSize": 5,
+              "Type": "Expression"
+            },
+            "1": {
+              "Ident": "StiText",
+              "Name": "TextDataUR1",
+              "Guid": "48b845aa8f63484b94f372d6641a09a3",
+              "CanGrow": true,
+              "ClientRectangle": "8.0,-0.5,28.0,10",
+              "ComponentPlacement": "d.DataBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "MaxNumberOfLines": 6,
+              "Text": {
+                "Value": "{data.kodeprospek}"
+              },
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Margins": {
+                "Left": 2,
+                "Right": 0,
+                "Top": 0,
+                "Bottom": 0
+              },
+              "ShrinkFontToFit": true,
+              "ShrinkFontToFitMinimumSize": 5,
+              "Type": "DataColumn"
+            },
+            "2": {
+              "Ident": "StiText",
+              "Name": "TextDataUR2",
+              "Guid": "04983735fe514119a4e1a36bd31b8f8f",
+              "CanGrow": true,
+              "ClientRectangle": "36.0,-0.5,62.0,10",
+              "ComponentPlacement": "d.DataBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "MaxNumberOfLines": 6,
+              "Text": {
+                "Value": "{data.namashipperprospek}"
+              },
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Margins": {
+                "Left": 2,
+                "Right": 0,
+                "Top": 0,
+                "Bottom": 0
+              },
+              "ShrinkFontToFit": true,
+              "ShrinkFontToFitMinimumSize": 5,
+              "Type": "DataColumn"
+            },
+            "3": {
+              "Ident": "StiText",
+              "Name": "TextDataUR3",
+              "Guid": "71ea32a48788410da843edd7cc96da21",
+              "CanGrow": true,
+              "ClientRectangle": "98.0,-0.5,44.0,10",
+              "ComponentPlacement": "d.DataBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "MaxNumberOfLines": 6,
+              "Text": {
+                "Value": "{data.marketing_id_text}"
+              },
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Margins": {
+                "Left": 2,
+                "Right": 0,
+                "Top": 0,
+                "Bottom": 0
+              },
+              "ShrinkFontToFit": true,
+              "ShrinkFontToFitMinimumSize": 5,
+              "Type": "DataColumn"
+            },
+            "4": {
+              "Ident": "StiText",
+              "Name": "TextDataUR4",
+              "Guid": "179fd17959d7418a91934174f3b7a0dd",
+              "CanGrow": true,
+              "ClientRectangle": "142.0,-0.5,30.0,10",
+              "ComponentPlacement": "d.DataBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "MaxNumberOfLines": 6,
+              "Text": {
+                "Value": "{data.telp}"
+              },
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Margins": {
+                "Left": 2,
+                "Right": 0,
+                "Top": 0,
+                "Bottom": 0
+              },
+              "ShrinkFontToFit": true,
+              "ShrinkFontToFitMinimumSize": 5,
+              "Type": "DataColumn"
+            },
+            "5": {
+              "Ident": "StiText",
+              "Name": "TextDataUR5",
+              "Guid": "bb2ae4d2c4004d9ca06d09f1512bace7",
+              "CanGrow": true,
+              "ClientRectangle": "172.0,-0.5,30.0,10",
+              "ComponentPlacement": "d.DataBand1",
+              "Interaction": {
+                "Ident": "StiInteraction"
+              },
+              "MaxNumberOfLines": 6,
+              "Text": {
+                "Value": "{data.statusaktif_text}"
+              },
+              "VertAlignment": "Center",
+              "Font": "Tahoma;;;",
+              "Border": ";;;;;;;solid:Black",
+              "Brush": "solid:",
+              "TextBrush": "solid:Black",
+              "TextOptions": {
+                "WordWrap": true
+              },
+              "Margins": {
+                "Left": 2,
+                "Right": 0,
+                "Top": 0,
+                "Bottom": 0
+              },
+              "ShrinkFontToFit": true,
+              "ShrinkFontToFitMinimumSize": 5,
+              "Type": "DataColumn"
+            }
+          },
+          "DataSourceName": "data"
+        },
+        "3": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive3",
+          "ClientRectangle": "0.0,33,0.254,8",
+          "Color": "Black"
+        },
+        "4": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive4",
+          "ClientRectangle": "0.0,48.5,0.254,10",
+          "Color": "Black"
+        },
+        "5": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive5",
+          "ClientRectangle": "8.0,33,0.254,8",
+          "Color": "Black"
+        },
+        "6": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive6",
+          "ClientRectangle": "8.0,48.5,0.254,10",
+          "Color": "Black"
+        },
+        "7": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive7",
+          "ClientRectangle": "36.0,33,0.254,8",
+          "Color": "Black"
+        },
+        "8": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive8",
+          "ClientRectangle": "36.0,48.5,0.254,10",
+          "Color": "Black"
+        },
+        "9": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive9",
+          "ClientRectangle": "98.0,33,0.254,8",
+          "Color": "Black"
+        },
+        "10": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive10",
+          "ClientRectangle": "98.0,48.5,0.254,10",
+          "Color": "Black"
+        },
+        "11": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive11",
+          "ClientRectangle": "142.0,33,0.254,8",
+          "Color": "Black"
+        },
+        "12": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive12",
+          "ClientRectangle": "142.0,48.5,0.254,10",
+          "Color": "Black"
+        },
+        "13": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive13",
+          "ClientRectangle": "172.0,33,0.254,8",
+          "Color": "Black"
+        },
+        "14": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive14",
+          "ClientRectangle": "172.0,48.5,0.254,10",
+          "Color": "Black"
+        },
+        "15": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive15",
+          "ClientRectangle": "202.0,33,0.254,8",
+          "Color": "Black"
+        },
+        "16": {
+          "Ident": "StiVerticalLinePrimitive",
+          "Name": "VerticalLinePrimitive16",
+          "ClientRectangle": "202.0,48.5,0.254,10",
+          "Color": "Black"
+        }
+      },
+      "PageWidth": 215.9,
+      "PageHeight": 279.4,
+      "Watermark": {
+        "TextBrush": "solid:50,0,0,0"
+      },
+      "Margins": {
+        "Left": 4,
+        "Right": 4,
+        "Top": 4,
+        "Bottom": 4
+      }
+    }
+  }
+}

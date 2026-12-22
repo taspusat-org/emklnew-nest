@@ -8,7 +8,11 @@ import {
 import { CreateOrderanHeaderDto } from './dto/create-orderan-header.dto';
 import { UpdateOrderanHeaderDto } from './dto/update-orderan-header.dto';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, formatDateToSQL, UtilsService  } from 'src/utils/utils.service';
+import {
+  withUuidV7,
+  formatDateToSQL,
+  UtilsService,
+} from 'src/utils/utils.service';
 import { LocksService } from '../locks/locks.service';
 import { GlobalService } from '../global/global.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -601,14 +605,15 @@ export class OrderanHeaderService {
           break;
       }
 
-      const storeStatusJob = await this.statusJobService.removeSystemStatusByJob(
-        {
-          job: nonApprovalData?.transaksi_id[0],
-          jenisorder_id: jenisorder_id,
-        },
-        nonApprovalData.modifiedby,
-        trx,
-      );
+      const storeStatusJob =
+        await this.statusJobService.removeSystemStatusByJob(
+          {
+            job: nonApprovalData?.transaksi_id[0],
+            jenisorder_id: jenisorder_id,
+          },
+          nonApprovalData.modifiedby,
+          trx,
+        );
       const approvalStatusPendukung = await this.globalService.nonApproval(
         nonApprovalData,
         trx,

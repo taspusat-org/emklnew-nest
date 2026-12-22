@@ -13,6 +13,7 @@ import {
   UtilsService,
   uuidV7,
   withUuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { LocksService } from '../locks/locks.service';
@@ -109,13 +110,13 @@ export class UserService {
           if (dateFields.includes(field)) {
             query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else {
             query.orWhere(
               this.FILTER_COLUMNS[field],
               'ilike',
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             );
           }
         });
@@ -133,12 +134,12 @@ export class UserService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere('u.statusaktif_text', '=', sanitizedValue);
       } else {
-        qb.andWhere(column, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(column, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }

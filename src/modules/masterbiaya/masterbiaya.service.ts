@@ -13,6 +13,7 @@ import {
   formatDateToSQL,
   parseNumberWithSeparators,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import * as fs from 'fs';
@@ -30,7 +31,9 @@ const emptyToNull = (value: any) =>
 const toNumeric = (value: any) => {
   if (value === null || value === undefined || value === '') return null;
   const parsed =
-    typeof value === 'number' ? value : parseNumberWithSeparators(String(value));
+    typeof value === 'number'
+      ? value
+      : parseNumberWithSeparators(String(value));
   return Number.isNaN(parsed) ? null : parsed;
 };
 
@@ -183,8 +186,12 @@ export class MasterbiayaService {
           'b.statusaktif',
           'b.info',
           'b.modifiedby',
-          trx.raw("TO_CHAR(b.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(b.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(b.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(b.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'p.memo',
           'p.text',
           'p2.nama as tujuankapal_text',
@@ -194,43 +201,15 @@ export class MasterbiayaService {
           'p6.nama as biayaemkl_text',
           'p7.nama as jenisorderan_text',
         ])
-        .leftJoin(
-          trx.raw('parameter as p'),
-          'b.statusaktif',
-          'p.id',
-        )
-        .leftJoin(
-          trx.raw('tujuankapal as p2'),
-          'b.tujuankapal_id',
-          'p2.id',
-        )
-        .leftJoin(
-          trx.raw('sandarkapal as p3'),
-          'b.sandarkapal_id',
-          'p3.id',
-        )
-        .leftJoin(
-          trx.raw('pelayaran as p4'),
-          'b.pelayaran_id',
-          'p4.id',
-        )
-        .leftJoin(
-          trx.raw('container as p5'),
-          'b.container_id',
-          'p5.id',
-        )
-        .leftJoin(
-          trx.raw('biayaemkl as p6'),
-          'b.biayaemkl_id',
-          'p6.id',
-        )
+        .leftJoin(trx.raw('parameter as p'), 'b.statusaktif', 'p.id')
+        .leftJoin(trx.raw('tujuankapal as p2'), 'b.tujuankapal_id', 'p2.id')
+        .leftJoin(trx.raw('sandarkapal as p3'), 'b.sandarkapal_id', 'p3.id')
+        .leftJoin(trx.raw('pelayaran as p4'), 'b.pelayaran_id', 'p4.id')
+        .leftJoin(trx.raw('container as p5'), 'b.container_id', 'p5.id')
+        .leftJoin(trx.raw('biayaemkl as p6'), 'b.biayaemkl_id', 'p6.id')
         // Tabel FK bernama `jenisorder` (bukan `jenisorderan`) — alias p7 tetap
         // diekspos sebagai `jenisorderan_text` agar cocok dgn frontend.
-        .leftJoin(
-          trx.raw('jenisorder as p7'),
-          'b.jenisorder_id',
-          'p7.id',
-        );
+        .leftJoin(trx.raw('jenisorder as p7'), 'b.jenisorder_id', 'p7.id');
 
       const excludeSearchKeys = [
         'tujuankapal_id',
@@ -247,35 +226,43 @@ export class MasterbiayaService {
       );
 
       if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+        const sanitizedValue = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw("TO_CHAR(b.??, 'DD-MM-YYYY HH24:MI:SS') like ?", [
                 field,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (field === 'tglberlaku') {
               qb.orWhereRaw("TO_CHAR(b.tglberlaku, 'DD-MM-YYYY') like ?", [
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (field === 'memo' || field === 'text') {
-              qb.orWhere(`p.${field}`, 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `p.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (field === 'tujuankapal_text') {
-              qb.orWhere('p2.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere('p2.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
             } else if (field === 'sandarkapal_text') {
-              qb.orWhere('p3.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere('p3.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
             } else if (field === 'pelayaran_text') {
-              qb.orWhere('p4.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere('p4.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
             } else if (field === 'container_text') {
-              qb.orWhere('p5.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere('p5.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
             } else if (field === 'biayaemkl_text') {
-              qb.orWhere('p6.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere('p6.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
             } else if (field === 'jenisorderan_text') {
-              qb.orWhere('p7.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere('p7.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
             } else {
-              qb.orWhere(`b.${field}`, 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `b.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
         });
@@ -286,55 +273,55 @@ export class MasterbiayaService {
           if (key === 'tglDari' || key === 'tglSampai') continue;
           if (!rawValue) continue;
 
-          const val = String(rawValue).replace(/\[/g, '[[]');
+          const val = String(rawValue);
 
           switch (key) {
             case 'created_at':
             case 'updated_at':
-              query.andWhereRaw("TO_CHAR(b.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${val}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(b.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(val)}%`],
+              );
               break;
 
             case 'statusaktif':
-              query.andWhere('b.statusaktif', 'like', `%${val}%`);
+              query.andWhere('b.statusaktif', 'ilike', `%${escapeLike(val)}%`);
               break;
 
             case 'memo':
-              query.andWhere('p.memo', 'like', `%${val}%`);
+              query.andWhere('p.memo', 'ilike', `%${escapeLike(val)}%`);
               break;
 
             case 'text':
-              query.andWhere('p.text', 'like', `%${val}%`);
+              query.andWhere('p.text', 'ilike', `%${escapeLike(val)}%`);
               break;
 
             case 'tujuankapal_text':
-              query.andWhere('p2.nama', 'like', `%${val}%`);
+              query.andWhere('p2.nama', 'ilike', `%${escapeLike(val)}%`);
               break;
 
             case 'sandarkapal_text':
-              query.andWhere('p3.nama', 'like', `%${val}%`);
+              query.andWhere('p3.nama', 'ilike', `%${escapeLike(val)}%`);
               break;
 
             case 'pelayaran_text':
-              query.andWhere('p4.nama', 'like', `%${val}%`);
+              query.andWhere('p4.nama', 'ilike', `%${escapeLike(val)}%`);
               break;
 
             case 'container_text':
-              query.andWhere('p5.nama', 'like', `%${val}%`);
+              query.andWhere('p5.nama', 'ilike', `%${escapeLike(val)}%`);
               break;
 
             case 'biayaemkl_text':
-              query.andWhere('p6.nama', 'like', `%${val}%`);
+              query.andWhere('p6.nama', 'ilike', `%${escapeLike(val)}%`);
               break;
 
             case 'jenisorderan_text':
-              query.andWhere('p7.nama', 'like', `%${val}%`);
+              query.andWhere('p7.nama', 'ilike', `%${escapeLike(val)}%`);
               break;
 
             default:
-              query.andWhere(`b.${key}`, 'like', `%${val}%`);
+              query.andWhere(`b.${key}`, 'ilike', `%${escapeLike(val)}%`);
               break;
           }
         }

@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { CreateShippingInstructionDetailRincianDto } from './dto/create-shipping-instruction-detail-rincian.dto';
 import { UpdateShippingInstructionDetailRincianDto } from './dto/update-shipping-instruction-detail-rincian.dto';
-import { withUuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -256,7 +256,11 @@ export class ShippingInstructionDetailRincianService {
       const sanitized = String(search).trim();
       qb.where((inner: any) => {
         searchFields.forEach((field) => {
-          inner.orWhere(this.columnFor(field), 'ilike', `%${sanitized}%`);
+          inner.orWhere(
+            this.columnFor(field),
+            'ilike',
+            `%${escapeLike(sanitized)}%`,
+          );
         });
       });
     }
@@ -265,7 +269,7 @@ export class ShippingInstructionDetailRincianService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      qb.andWhere(this.columnFor(key), 'ilike', `%${String(rawValue)}%`);
+      qb.andWhere(this.columnFor(key), 'ilike', `%${escapeLike(rawValue)}%`);
     });
   }
 

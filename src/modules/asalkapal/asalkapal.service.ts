@@ -24,6 +24,7 @@ import {
   toNumeric,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 
 type SortDirection = 'asc' | 'desc';
@@ -116,7 +117,7 @@ export class AsalkapalService {
   ): void {
     const keyword = String(search ?? '').trim();
     if (keyword) {
-      const like = `%${keyword}%`;
+      const like = `%${escapeLike(keyword)}%`;
       qb.where((query) => {
         AsalkapalService.TEXT_COLUMNS.forEach((col) => {
           query.orWhere(`ak.${col}`, 'ilike', like);
@@ -137,7 +138,7 @@ export class AsalkapalService {
         return;
       }
       const value = String(rawValue);
-      const like = `%${value}%`;
+      const like = `%${escapeLike(value)}%`;
 
       if (AsalkapalService.TEXT_COLUMNS.includes(key)) {
         qb.andWhere(`ak.${key}`, 'ilike', like);

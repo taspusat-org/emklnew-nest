@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { CreateMarketinggroupDto } from './dto/create-marketinggroup.dto';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import * as fs from 'fs';
@@ -42,7 +42,6 @@ export class MarketinggroupService {
       } = createMarketinggroupDto;
       insertData.updated_at = this.utilsService.getTime();
       insertData.created_at = this.utilsService.getTime();
-
 
       const insertedItems = await trx(this.tableName)
         .insert(await withUuidV7(trx, insertData))
@@ -122,8 +121,12 @@ export class MarketinggroupService {
           'mg.marketing_id',
           'mg.statusaktif',
           'mg.modifiedby',
-          trx.raw("TO_CHAR(mg.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(mg.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(mg.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(mg.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'statusaktif.memo as statusaktif_memo',
           'statusaktif.text as statusaktif_text',
           'marketing.nama as marketing_nama',
@@ -149,19 +152,27 @@ export class MarketinggroupService {
         (k) => !excludeSearchKeys.includes(k),
       );
       if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+        const sanitizedValue = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw("TO_CHAR(mg.??, 'DD-MM-YYYY HH24:MI:SS') like ?", [
                 field,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (field === 'marketing_nama') {
-              qb.orWhere('marketing.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                'marketing.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              qb.orWhere(`mg.${field}`, 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `mg.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
         });
@@ -169,19 +180,27 @@ export class MarketinggroupService {
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(mg.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(mg.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else if (key === 'statusaktif_text') {
               query.andWhere(`statusaktif.text`, '=', sanitizedValue);
             } else if (key === 'marketing_nama') {
-              query.andWhere(`marketing.nama`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `marketing.nama`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`mg.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `mg.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

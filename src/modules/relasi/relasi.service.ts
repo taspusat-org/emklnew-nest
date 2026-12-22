@@ -24,6 +24,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 
 type SortDirection = 'asc' | 'desc';
@@ -174,7 +175,7 @@ export class RelasiService {
   ): void {
     const keyword = String(search ?? '').trim();
     if (keyword) {
-      const like = `%${keyword}%`;
+      const like = `%${escapeLike(keyword)}%`;
       qb.where((query) => {
         [
           ...RelasiService.TEXT_COLUMNS,
@@ -197,7 +198,7 @@ export class RelasiService {
         return;
       }
       const value = String(rawValue);
-      const like = `%${value}%`;
+      const like = `%${escapeLike(value)}%`;
 
       if (RelasiService.TEXT_COLUMNS.includes(key)) {
         qb.andWhere(`r.${key}`, 'ilike', like);

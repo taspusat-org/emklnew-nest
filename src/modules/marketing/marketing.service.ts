@@ -8,7 +8,12 @@ import {
 } from '@nestjs/common';
 import { CreateMarketingDto } from './dto/create-marketing.dto';
 // import { UpdateMarketingDto } from './dto/update-marketing.dto';
-import { withUuidV7, formatDateToSQL, UtilsService  } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  formatDateToSQL,
+  UtilsService,
+} from 'src/utils/utils.service';
 import { dbHr } from 'src/common/utils/db';
 import { DateTime } from 'luxon';
 import * as fs from 'fs';
@@ -299,8 +304,12 @@ export class MarketingService {
           'u.marketinggroup_id',
           'u.statusprafee',
           'u.modifiedby',
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'statusaktif.text as statusaktif_nama',
           'statusaktif.memo as memo',
           'cabang.nama as cabang_nama',
@@ -356,23 +365,33 @@ export class MarketingService {
         const sanitizedValue = String(search).trim();
         query.where((builder) => {
           builder
-            .orWhere('u.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.kode', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.keterangan', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.email', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('karyawan.nama', 'ilike', `%${sanitizedValue}%`)
+            .orWhere('u.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.kode', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.keterangan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.email', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere(
+              'karyawan.nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
             .orWhereRaw("TO_CHAR(u.tglmasuk, 'DD-MM-YYYY') ILIKE ?", [
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ])
-            .orWhere('cabang.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('tmg.marketinggroup_nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.modifiedby', 'ilike', `%${sanitizedValue}%`)
-            .orWhereRaw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-              `%${sanitizedValue}%`,
-            ])
-            .orWhereRaw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-              `%${sanitizedValue}%`,
-            ]);
+            .orWhere('cabang.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere(
+              'tmg.marketinggroup_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere('u.modifiedby', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhereRaw(
+              "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+              [`%${escapeLike(sanitizedValue)}%`],
+            )
+            .orWhereRaw(
+              "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+              [`%${escapeLike(sanitizedValue)}%`],
+            );
         });
       }
 
@@ -381,24 +400,26 @@ export class MarketingService {
           const sanitizedValue = String(value);
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else if (key === 'tglmasuk') {
               query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY') ILIKE ?", [
                 key,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (key === 'karyawan_nama') {
               query.andWhereRaw('karyawan.nama ILIKE ?', [
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (key === 'cabang_nama') {
-              query.andWhereRaw('cabang.nama ILIKE ?', [`%${sanitizedValue}%`]);
+              query.andWhereRaw('cabang.nama ILIKE ?', [
+                `%${escapeLike(sanitizedValue)}%`,
+              ]);
             } else if (key === 'marketinggroup_nama') {
               query.andWhereRaw('tmg.marketinggroup_nama ILIKE ?', [
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (key === 'statustarget_nama') {
               query.andWhere(`statustarget.id`, '=', sanitizedValue);
@@ -411,7 +432,11 @@ export class MarketingService {
             } else if (key === 'statusaktif_nama') {
               query.andWhere('statusaktif.id', '=', sanitizedValue);
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -435,27 +460,32 @@ export class MarketingService {
         } else if (sort?.sortBy === 'cabang') {
           query.orderBy('cabang.nama', sort.sortDirection);
         } else if (sort?.sortBy === 'statusaktif') {
-          const memoExpr = '(CASE WHEN statusaktif.memo IS JSON THEN statusaktif.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statusaktif.memo IS JSON THEN statusaktif.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
         } else if (sort?.sortBy === 'statustarget') {
-          const memoExpr = '(CASE WHEN statustarget.memo IS JSON THEN statustarget.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statustarget.memo IS JSON THEN statustarget.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
         } else if (sort?.sortBy === 'statusbagifee') {
-          const memoExpr = '(CASE WHEN statusbagifee.memo IS JSON THEN statusbagifee.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statusbagifee.memo IS JSON THEN statusbagifee.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
         } else if (sort?.sortBy === 'statusfeemanager') {
-          const memoExpr = '(CASE WHEN statusfeemanager.memo IS JSON THEN statusfeemanager.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statusfeemanager.memo IS JSON THEN statusfeemanager.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
         } else if (sort?.sortBy === 'statusprafee') {
-          const memoExpr = '(CASE WHEN statusprafee.memo IS JSON THEN statusprafee.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statusprafee.memo IS JSON THEN statusprafee.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
@@ -527,14 +557,14 @@ export class MarketingService {
 
       if (search) {
         query.where((builder) => {
-          builder.orWhere('namakaryawan', 'ilike', `%${search}%`);
+          builder.orWhere('namakaryawan', 'ilike', `%${escapeLike(search)}%`);
         });
       }
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
           if (value) {
-            query.andWhere(key, 'ilike', `%${value}%`);
+            query.andWhere(key, 'ilike', `%${escapeLike(value)}%`);
           }
         }
       }

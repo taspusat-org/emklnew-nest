@@ -13,6 +13,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -64,7 +65,11 @@ export class ParameterService {
       const sanitizedValue = String(search).trim();
       qb.where((query: any) => {
         searchFields.forEach((field) => {
-          query.orWhere(`p.${field}`, 'ilike', `%${sanitizedValue}%`);
+          query.orWhere(
+            `p.${field}`,
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          );
         });
       });
     }
@@ -77,10 +82,10 @@ export class ParameterService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
-        qb.andWhere(`p.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`p.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -528,14 +533,16 @@ export class ParameterService {
         // Search ke kolom text + seluruh nilai JSON
         if (search) {
           qb.andWhere((builder: any) => {
-            builder.orWhere('text', 'ilike', `%${search}%`).orWhereRaw(
-              `EXISTS (
+            builder
+              .orWhere('text', 'ilike', `%${escapeLike(search)}%`)
+              .orWhereRaw(
+                `EXISTS (
                    SELECT 1
                    FROM jsonb_each_text(${memoExpr}) j2
                    WHERE j2.value ILIKE ?
                  )`,
-              [`%${search}%`],
-            );
+                [`%${escapeLike(search)}%`],
+              );
           });
         }
 
@@ -547,7 +554,7 @@ export class ParameterService {
             if (key === 'created_at' || key === 'updated_at') {
               qb.andWhereRaw(
                 `to_char(${key}, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?`,
-                [`%${value}%`],
+                [`%${escapeLike(value)}%`],
               );
             } else if (key === 'json') {
               // filters.json = { "SINGKATAN":"BIAYA", "NILAI YA":"12" }
@@ -558,13 +565,13 @@ export class ParameterService {
                   const safeKey = escapeJsonKey(jk);
                   qb.andWhereRaw(
                     `JSON_VALUE(${memoExpr}, '$."${safeKey}"') ILIKE ?`,
-                    [`%${jv}%`],
+                    [`%${escapeLike(jv)}%`],
                   );
                 }
               }
             } else {
               // kolom biasa
-              qb.andWhere(key, 'ilike', `%${value}%`);
+              qb.andWhere(key, 'ilike', `%${escapeLike(value)}%`);
             }
           }
         }
