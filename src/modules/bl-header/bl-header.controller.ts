@@ -145,6 +145,7 @@ export class BlHeaderController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch bl header');
     }
   }
@@ -198,6 +199,7 @@ export class BlHeaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error deleting bl header in controller:', error);
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error deleting bl header in controller: ${error.message}`,
       );
@@ -215,6 +217,7 @@ export class BlHeaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error to proccess bl:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to proccess bl');
     }
   }
@@ -230,6 +233,7 @@ export class BlHeaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error to proccess bl rincian biaya:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to proccess bl rincian biaya',
       );
@@ -255,6 +259,7 @@ export class BlHeaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

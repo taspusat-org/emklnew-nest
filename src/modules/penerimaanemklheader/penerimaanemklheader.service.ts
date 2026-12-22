@@ -4,6 +4,7 @@ import {
   Injectable,
   InternalServerErrorException,
   OnModuleInit,
+  BadRequestException,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { CreatePenerimaanemklheaderDto } from './dto/create-penerimaanemklheader.dto';
@@ -97,6 +98,13 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           insertData[field] = insertData[field].toUpperCase();
         }
       });
+      // knex menolak binding undefined SEBELUM query jalan, jadi error-nya
+      // keluar sebagai 500 tanpa petunjuk field.
+      if (!String(data.format ?? '').trim()) {
+        throw new BadRequestException([
+          { path: ['format'], message: 'FORMAT WAJIB DIISI' },
+        ]);
+      }
       const parameter = await trx('parameter')
         .select(
           'grp',

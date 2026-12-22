@@ -13,7 +13,13 @@ export const UpdatePengeluaranemklgantungSchema = z
     nama: z.string().trim().min(1, { message: 'NAMA is required' }).max(100),
     keterangan: z.string().trim().min(1, { message: 'KETERANGAN is required' }),
 
-    format: z.string().trim().min(1, { message: 'Format is required' }),
+    format: z
+      .string()
+      .trim()
+      .min(1, { message: 'Format is required' })
+      .refine(async (v) => await isRecordExist('id', v, 'parameter'), {
+        message: 'Format tidak valid',
+      }),
     format_text: z.string().nullable().optional(),
 
     // Constraint FK ke tabel parameter sudah di-drop (lihat

@@ -108,6 +108,7 @@ export class MarketinggroupController {
     } catch (error) {
       trx.rollback();
       console.error('Error fetching all marketing group:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch marketing group');
     }
   }
@@ -125,11 +126,7 @@ export class MarketinggroupController {
     try {
       data.modifiedby = req.user?.user?.username || 'unknown';
 
-      const result = await this.marketinggroupService.update(
-        dataId,
-        data,
-        trx,
-      );
+      const result = await this.marketinggroupService.update(dataId, data, trx);
 
       await trx.commit();
       return result;
@@ -227,6 +224,7 @@ export class MarketinggroupController {
       console.error('Error fetching data by id:', error);
 
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to fetch data by id');
     }
   }
@@ -250,6 +248,7 @@ export class MarketinggroupController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

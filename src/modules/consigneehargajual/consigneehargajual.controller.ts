@@ -8,6 +8,7 @@ import {
   Delete,
   InternalServerErrorException,
   Query,
+  HttpException,
 } from '@nestjs/common';
 import { ConsigneehargajualService } from './consigneehargajual.service';
 import { CreateConsigneehargajualDto } from './dto/create-consigneehargajual.dto';
@@ -71,6 +72,7 @@ export class ConsigneehargajualController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch packinglist detail in controller',
       );

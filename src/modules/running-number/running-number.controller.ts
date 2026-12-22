@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Query, HttpException } from '@nestjs/common';
 import { RunningNumberService } from './running-number.service';
 import { dbMssql } from 'src/common/utils/db';
 
@@ -44,6 +44,7 @@ export class RunningNumberController {
     } catch (error) {
       console.error('Error generating running number:', error);
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to generate running number');
     }
   }

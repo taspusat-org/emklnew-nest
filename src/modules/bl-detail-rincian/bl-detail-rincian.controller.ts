@@ -13,6 +13,7 @@ import {
   Delete,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 
 @Controller('bldetailrincian')
@@ -51,11 +52,7 @@ export class BlDetailRincianController {
 
     const trx = await dbMssql.transaction();
     try {
-      const result = await this.blDetailRincianService.findAll(
-        id,
-        trx,
-        params,
-      );
+      const result = await this.blDetailRincianService.findAll(id, trx, params);
       if (result.data.length === 0) {
         await trx.commit();
 
@@ -75,6 +72,7 @@ export class BlDetailRincianController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch bl detail rincian in controller',
       );

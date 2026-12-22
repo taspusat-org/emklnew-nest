@@ -206,6 +206,7 @@ export class EstimasiBiayaHeaderController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch estimasi biaya header',
       );
@@ -278,6 +279,7 @@ export class EstimasiBiayaHeaderController {
         'Error deleting estimasi biaya header in controller:',
         error,
       );
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error deleting estimasi biaya header in controller: ${error.message}`,
       );
@@ -303,6 +305,7 @@ export class EstimasiBiayaHeaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

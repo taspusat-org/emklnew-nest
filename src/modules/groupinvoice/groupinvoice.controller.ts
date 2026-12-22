@@ -63,10 +63,7 @@ export class GroupInvoiceController {
       return result;
     } catch (error) {
       await trx.rollback();
-      console.error(
-        'Error while creating Group Invoice in controller',
-        error,
-      );
+      console.error('Error while creating Group Invoice in controller', error);
 
       if (error instanceof HttpException) {
         throw error; // If it's already a HttpException, rethrow it
@@ -112,9 +109,8 @@ export class GroupInvoiceController {
     } catch (error) {
       trx.rollback();
       console.error('Error fetching all group invoice:', error);
-      throw new InternalServerErrorException(
-        'Failed to fetch group invoice',
-      );
+      if (error instanceof HttpException) throw error;
+      throw new InternalServerErrorException('Failed to fetch group invoice');
     }
   }
 
@@ -135,20 +131,13 @@ export class GroupInvoiceController {
     try {
       data.modifiedby = req.user?.user?.username || 'unknown';
 
-      const result = await this.groupinvoiceService.update(
-        dataId,
-        data,
-        trx,
-      );
+      const result = await this.groupinvoiceService.update(dataId, data, trx);
 
       await trx.commit();
       return result;
     } catch (error) {
       await trx.rollback();
-      console.error(
-        'Error while updating Group Invoice in controller:',
-        error,
-      );
+      console.error('Error while updating Group Invoice in controller:', error);
 
       if (error instanceof HttpException) {
         throw error;
@@ -184,10 +173,7 @@ export class GroupInvoiceController {
       return result;
     } catch (error) {
       await trx.rollback();
-      console.error(
-        'Error deleting data group invoice in controller: ',
-        error,
-      );
+      console.error('Error deleting data group invoice in controller: ', error);
 
       if (error instanceof HttpException) {
         throw error;
@@ -218,6 +204,7 @@ export class GroupInvoiceController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

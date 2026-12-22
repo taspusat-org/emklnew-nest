@@ -95,6 +95,7 @@ export class TradoController {
     } catch (error) {
       trx.rollback();
       console.error('Error fetching all Trado:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch Trado');
     }
   }
@@ -266,6 +267,7 @@ export class TradoController {
       console.error('Error fetching data by id:', error);
 
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to fetch data by id');
     }
   }

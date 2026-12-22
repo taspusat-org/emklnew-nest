@@ -7,6 +7,7 @@ import {
   Param,
   Delete,
   BadRequestException,
+  HttpException,
 } from '@nestjs/common';
 import { FieldlengthService } from './fieldlength.service';
 import { CreateFieldlengthDto } from './dto/create-fieldlength.dto';
@@ -32,6 +33,7 @@ export class FieldlengthController {
       return { data: fieldLength };
     } catch (error) {
       console.error('Error fetching field length:', error);
+      if (error instanceof HttpException) throw error;
       throw new BadRequestException('Failed to fetch field lengths');
     }
   }

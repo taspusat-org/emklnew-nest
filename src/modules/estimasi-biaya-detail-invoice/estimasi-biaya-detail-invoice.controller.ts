@@ -8,6 +8,7 @@ import {
   Delete,
   InternalServerErrorException,
   Query,
+  HttpException,
 } from '@nestjs/common';
 import { EstimasiBiayaDetailInvoiceService } from './estimasi-biaya-detail-invoice.service';
 import { CreateEstimasiBiayaDetailInvoiceDto } from './dto/create-estimasi-biaya-detail-invoice.dto';
@@ -80,6 +81,7 @@ export class EstimasiBiayaDetailInvoiceController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch estimasi biaya detail invoice in controller',
       );

@@ -12,6 +12,7 @@ import {
   Put,
   Req,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { UseraclService } from './useracl.service';
 import { CreateUseraclDto } from './dto/create-useracl.dto';
@@ -64,6 +65,7 @@ export class UseraclController {
       // Rollback the transaction in case of an error
       await trx.rollback();
       console.error('Error updating user ACL:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to update user ACL');
     }
   }

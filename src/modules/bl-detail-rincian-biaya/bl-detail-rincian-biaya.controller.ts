@@ -8,6 +8,7 @@ import {
   Delete,
   InternalServerErrorException,
   Query,
+  HttpException,
 } from '@nestjs/common';
 import { BlDetailRincianBiayaService } from './bl-detail-rincian-biaya.service';
 import { CreateBlDetailRincianBiayaDto } from './dto/create-bl-detail-rincian-biaya.dto';
@@ -77,6 +78,7 @@ export class BlDetailRincianBiayaController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch bl detail rincian biaya in controller',
       );

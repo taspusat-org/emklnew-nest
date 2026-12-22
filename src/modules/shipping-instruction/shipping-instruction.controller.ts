@@ -148,6 +148,7 @@ export class ShippingInstructionController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch shipping instruction',
       );
@@ -220,6 +221,7 @@ export class ShippingInstructionController {
         'Error deleting shipping instruction in controller:',
         error,
       );
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error deleting shipping instruction in controller: ${error.message}`,
       );
@@ -262,6 +264,7 @@ export class ShippingInstructionController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

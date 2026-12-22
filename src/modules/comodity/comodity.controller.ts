@@ -98,6 +98,7 @@ export class ComodityController {
     } catch (error) {
       trx.rollback();
       console.error('Error fetching all Comodity:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch Comodity');
     }
   }
@@ -238,6 +239,7 @@ export class ComodityController {
       console.error('Error fetching data by id:', error);
 
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to fetch data by id');
     }
   }

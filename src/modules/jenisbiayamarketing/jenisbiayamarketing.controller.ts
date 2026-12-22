@@ -111,6 +111,7 @@ export class JenisbiayamarketingController {
     } catch (error) {
       trx.rollback();
       console.error('Error fetching all jenis biaya marketing:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch jenis biaya marketing',
       );
@@ -240,6 +241,7 @@ export class JenisbiayamarketingController {
       console.error('Error fetching data by id:', error);
 
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to fetch data by id');
     }
   }
@@ -263,6 +265,7 @@ export class JenisbiayamarketingController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

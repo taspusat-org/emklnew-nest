@@ -77,6 +77,13 @@ export class PengeluaranemklgantungheaderService {
           insertData[field] = insertData[field].toUpperCase();
         }
       });
+      // knex menolak binding undefined SEBELUM query jalan, jadi penjagaan
+      // `!parameter` di bawah tidak pernah tercapai dan SIMPAN balas 500.
+      if (!String(data.format ?? '').trim()) {
+        throw new BadRequestException([
+          { path: ['format'], message: 'FORMAT WAJIB DIISI' },
+        ]);
+      }
       const parameter = await trx('parameter')
         .select('grp', 'subgrp')
         .where('id', data.format)

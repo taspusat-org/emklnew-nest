@@ -22,7 +22,13 @@ export const CreatePengeluaranemklgantungSchema = z.object({
   keterangan: z.string().trim().min(1, { message: 'KETERANGAN is required' }),
 
   // format menyimpan id parameter nomor bukti (varchar UUID).
-  format: z.string().trim().min(1, { message: 'Format is required' }),
+  format: z
+    .string()
+    .trim()
+    .min(1, { message: 'Format is required' })
+    .refine(async (v) => await isRecordExist('id', v, 'parameter'), {
+      message: 'Format tidak valid',
+    }),
   format_text: z.string().nullable().optional(),
 
   // statusaktif menyimpan id parameter (varchar UUID), bukan angka. Jangan

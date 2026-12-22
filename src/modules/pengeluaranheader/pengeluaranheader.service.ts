@@ -597,7 +597,7 @@ export class PengeluaranheaderService implements OnModuleInit {
               },
               sort: {
                 sortBy: sortBy,
-                sortDirection: sortDirection.toLowerCase(),
+                sortDirection: sortDirection?.toLowerCase(),
               },
               isLookUp: false,
               useCustomOffset: true,
@@ -1019,7 +1019,7 @@ export class PengeluaranheaderService implements OnModuleInit {
             },
             sort: {
               sortBy: sortBy,
-              sortDirection: sortDirection.toLowerCase(),
+              sortDirection: sortDirection?.toLowerCase(),
             },
             isLookUp: false,
             useCustomOffset: true,

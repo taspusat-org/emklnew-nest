@@ -96,6 +96,7 @@ export class CabangController {
     } catch (error) {
       trx.rollback();
       console.error('Error fetching all cabang:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch cabang');
     }
   }
@@ -302,6 +303,7 @@ export class CabangController {
       console.error('Error fetching data by id:', error);
 
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to fetch data by id');
     }
   }

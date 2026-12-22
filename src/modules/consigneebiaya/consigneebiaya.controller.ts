@@ -8,6 +8,7 @@ import {
   Delete,
   InternalServerErrorException,
   Query,
+  HttpException,
 } from '@nestjs/common';
 import { ConsigneebiayaService } from './consigneebiaya.service';
 import { CreateConsigneebiayaDto } from './dto/create-consigneebiaya.dto';
@@ -69,6 +70,7 @@ export class ConsigneebiayaController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch packinglist detail in controller',
       );

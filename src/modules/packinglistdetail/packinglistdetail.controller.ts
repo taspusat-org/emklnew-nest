@@ -7,6 +7,7 @@ import {
   Param,
   Delete,
   Query,
+  HttpException,
 } from '@nestjs/common';
 import { PackinglistdetailService } from './packinglistdetail.service';
 import { CreatePackinglistdetailDto } from './dto/create-packinglistdetail.dto';
@@ -72,6 +73,7 @@ export class PackinglistdetailController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch packinglist detail in controller',
       );
@@ -88,10 +90,7 @@ export class PackinglistdetailController {
     @Param('id') id: string,
     @Body() updatePackinglistdetailDto: UpdatePackinglistdetailDto,
   ) {
-    return this.packinglistdetailService.update(
-      id,
-      updatePackinglistdetailDto,
-    );
+    return this.packinglistdetailService.update(id, updatePackinglistdetailDto);
   }
 
   @Delete(':id')

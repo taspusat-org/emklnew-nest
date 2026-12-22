@@ -65,6 +65,7 @@ export class PengeluaranheaderController {
     } catch (error) {
       await trx.rollback();
       console.error('error', error);
+      if (error instanceof HttpException) throw error;
       throw new Error(`Error: ${error.message}`);
     }
   }
@@ -141,6 +142,7 @@ export class PengeluaranheaderController {
     } catch (error) {
       await trx.rollback();
       console.error('Error updating pengeluaran in controller:', error);
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to update menu');
     }
   }

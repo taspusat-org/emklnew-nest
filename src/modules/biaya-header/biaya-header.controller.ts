@@ -112,6 +112,7 @@ export class BiayaHeaderController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch biaya header');
     }
   }
@@ -168,6 +169,7 @@ export class BiayaHeaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error deleting biaya header in controller:', error);
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error deleting biaya header in controller: ${error.message}`,
       );
@@ -193,6 +195,7 @@ export class BiayaHeaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

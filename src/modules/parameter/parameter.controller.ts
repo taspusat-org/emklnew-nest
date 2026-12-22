@@ -447,6 +447,7 @@ export class ParameterController {
       };
     } catch (error) {
       console.error('Error validating rows:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Internal server error');
     }
   }

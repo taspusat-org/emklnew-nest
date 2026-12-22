@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { MarketingbiayaService } from './marketingbiaya.service';
 import { CreateMarketingbiayaDto } from './dto/create-marketingbiaya.dto';
@@ -59,6 +60,7 @@ export class MarketingbiayaController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch marketing biaya in controller',
       );
