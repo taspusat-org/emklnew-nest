@@ -41,9 +41,8 @@ Yang bertambah hanya payload `report:progress` saat selesai — semuanya
 
 ```jsonc
 { "status": "done", "percent": 100,
-  "downloadUrl":    "/report/download/{jobId}",           // PDF grafis
-  "textPdfUrl":     "/report/download/{jobId}/text-pdf",  // PDF pratinjau text
-  "textUrl":        "/report/download/{jobId}/text",      // .txt ESC/P
+  "downloadUrl":    "/report/download/{jobId}",       // PDF grafis, lihat di bawah
+  "textUrl":        "/report/download/{jobId}/text",  // .txt ESC/P
   "paperWidthMm":   215.9,
   "paperHeightMm":  139.7 }
 ```
@@ -54,8 +53,14 @@ saat printernya laser/inkjet. Tanpa itu agent memakai kertas bawaan printer.
 
 **Endpoint unduh:** `GET /report/download/:jobId/:artifact?`
 `artifact` kosong = PDF utama (perilaku lama semua modul). Job yang punya
-artifact tambahan **tidak dihapus setelah diunduh** — satu job melayani tiga
+artifact tambahan **tidak dihapus setelah diunduh** — satu job melayani dua
 berkas, sisanya mengandalkan TTL job store.
+
+**PDF grafis ditunda di job text mode.** Tab Text yang pertama tampil, jadi job
+hanya merender .txt-nya; PDF baru dirender saat `downloadUrl` diunduh pertama
+kali (tab Grafis dibuka), lalu hasilnya dipakai ulang. Karena itu data laporan
+ikut tersimpan bersama job sampai TTL-nya habis. Modul tanpa template TEXT
+tetap merender PDF di dalam job.
 
 **Endpoint template (untuk designer):** `GET/POST /report/template/:name`,
 keduanya di balik `AuthGuard`. POST menerima `{ content, draft? }` —
@@ -76,8 +81,8 @@ bersama TTL job store. Di production endpoint ini menolak dengan 403.
 
 ## Kalau text mode gagal
 
-Kegagalan jalur text **tidak boleh** membatalkan laporan: PDF grafisnya tetap
-tampil, hanya tab Text Mode yang tidak muncul. Lihat `try/catch` di
+Kegagalan jalur text **tidak boleh** membatalkan laporan: PDF grafisnya langsung
+dirender, hanya tab Text Mode yang tidak muncul. Lihat `try/catch` di
 `report-job.service.ts` — pertahankan perilaku itu.
 
 ## File yang terlibat
@@ -86,9 +91,9 @@ tampil, hanya tab Text Mode yang tidak muncul. Lihat `try/catch` di
 | --- | --- |
 | `src/common/report/mrt-converter.js` | Mesin konversi (teks Stimulsoft → ESC/P). Salinan dari frontend. |
 | `src/common/report/report-pdf.service.ts` | `renderReport` + `generatePdf` + `generateTextMode` + `TEXT_MODE_DEFAULTS` + ukuran kertas. |
-| `src/common/report/report-job.service.ts` | `textMrtNameFor`, deteksi template, dua artifact tambahan. |
+| `src/common/report/report-job.service.ts` | `textMrtNameFor`, deteksi template, artifact text, penundaan PDF. |
 | `src/common/report/report-job.store.ts` | Penyimpanan artifact per job. |
-| `src/common/report/report.controller.ts` | Unduh PDF / text-pdf / text. |
+| `src/common/report/report.controller.ts` | Unduh PDF / text. |
 | `src/common/report/report-template.controller.ts` | Baca & simpan `.mrt` untuk designer. |
 | `reports/*.mrt` | Template. `<Nama>TEXT.mrt` = versi dot-matrix. |
 
