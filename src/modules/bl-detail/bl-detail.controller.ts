@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { BlDetailService } from './bl-detail.service';
 import { CreateBlDetailDto } from './dto/create-bl-detail.dto';
@@ -69,6 +70,7 @@ export class BlDetailController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch bl detail in controller',
       );

@@ -203,10 +203,7 @@ export class PackinglistheaderController {
 
     try {
       const result =
-        await this.packinglistheaderService.getPackingListSimpleReport(
-          id,
-          trx,
-        );
+        await this.packinglistheaderService.getPackingListSimpleReport(id, trx);
       trx.commit();
 
       return result;
@@ -280,6 +277,7 @@ export class PackinglistheaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

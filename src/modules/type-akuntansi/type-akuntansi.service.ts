@@ -14,6 +14,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { GlobalService } from '../global/global.service';
 import { RedisService } from 'src/common/redis/redis.service';
@@ -86,17 +87,25 @@ export class TypeAkuntansiService {
           if (dateFields.includes(field)) {
             query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (numericFields.includes(field)) {
             query.orWhereRaw('CAST(u.?? AS TEXT) ILIKE ?', [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (field === 'akuntansi') {
-            query.orWhere('u.akuntansi_nama', 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              'u.akuntansi_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `u.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -110,19 +119,23 @@ export class TypeAkuntansiService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (numericFields.includes(key)) {
         qb.andWhereRaw('CAST(u.?? AS TEXT) ILIKE ?', [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'statusaktif_text' || key === 'memo') {
         qb.andWhere('u.statusaktif_text', '=', sanitizedValue);
       } else if (key === 'akuntansi') {
-        qb.andWhere('u.akuntansi_nama', 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(
+          'u.akuntansi_nama',
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }

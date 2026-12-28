@@ -137,6 +137,7 @@ export class PindahBukuController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch pindah buku');
     }
   }
@@ -246,6 +247,7 @@ export class PindahBukuController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

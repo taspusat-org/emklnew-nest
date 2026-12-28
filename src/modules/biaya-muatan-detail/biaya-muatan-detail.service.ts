@@ -5,7 +5,12 @@ import {
 } from '@nestjs/common';
 import { CreateBiayaMuatanDetailDto } from './dto/create-biaya-muatan-detail.dto';
 import { UpdateBiayaMuatanDetailDto } from './dto/update-biaya-muatan-detail.dto';
-import { withUuidV7, tandatanya, UtilsService  } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  tandatanya,
+  UtilsService,
+} from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -395,19 +400,23 @@ export class BiayaMuatanDetailService {
       );
 
       if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
+        const sanitized = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (field === 'biayaextra_nobukti') {
-              qb.orWhere(`u.biayaextra_nobukti`, 'like', `%${sanitized}%`);
+              qb.orWhere(
+                `u.biayaextra_nobukti`,
+                'ilike',
+                `%${escapeLike(sanitized)}%`,
+              );
               qb.orWhere(
                 `json.biayaextra_nobuktijson`,
-                'like',
-                `%${sanitized}%`,
+                'ilike',
+                `%${escapeLike(sanitized)}%`,
               );
             } else {
-              qb.orWhere(`u.${field}`, 'like', `%${sanitized}%`);
+              qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
             }
           });
         });
@@ -417,24 +426,28 @@ export class BiayaMuatanDetailService {
         Object.entries(filters)
           .filter(([key, value]) => !excludeSearchKeys.includes(key) && value)
           .forEach(([key, value]) => {
-            const sanitizedValue = String(value).replace(/\[/g, '[[]');
+            const sanitizedValue = String(value);
 
             if (key === 'biayaextra_nobukti') {
-              // query.andWhere(`p.nama`, 'like', `%${sanitizedValue}%`);
+              // query.andWhere(`p.nama`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
               query.andWhere((qb) => {
                 qb.orWhere(
                   `u.biayaextra_nobukti`,
-                  'like',
-                  `%${sanitizedValue}%`,
+                  'ilike',
+                  `%${escapeLike(sanitizedValue)}%`,
                 );
                 qb.orWhere(
                   `json.biayaextra_nobuktijson`,
-                  'like',
-                  `%${sanitizedValue}%`,
+                  'ilike',
+                  `%${escapeLike(sanitizedValue)}%`,
                 );
               });
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
       }

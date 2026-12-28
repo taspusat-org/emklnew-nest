@@ -9,6 +9,7 @@ import {
   Query,
   InternalServerErrorException,
   UseGuards,
+  HttpException,
 } from '@nestjs/common';
 import { EstimasiBiayaDetailBiayaService } from './estimasi-biaya-detail-biaya.service';
 import { CreateEstimasiBiayaDetailBiayaDto } from './dto/create-estimasi-biaya-detail-biaya.dto';
@@ -82,6 +83,7 @@ export class EstimasiBiayaDetailBiayaController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch estimasi biaya detail biaya in controller',
       );

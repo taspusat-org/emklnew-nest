@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { MarketingmanagerService } from './marketingmanager.service';
 import { CreateMarketingmanagerDto } from './dto/create-marketingmanager.dto';
@@ -66,6 +67,7 @@ export class MarketingmanagerController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch marketing manager in controller',
       );

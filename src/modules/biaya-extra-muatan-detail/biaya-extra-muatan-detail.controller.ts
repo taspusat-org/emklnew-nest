@@ -7,6 +7,7 @@ import {
   Param,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { BiayaExtraMuatanDetailService } from './biaya-extra-muatan-detail.service';
 import { CreateBiayaExtraMuatanDetailDto } from './dto/create-biaya-extra-muatan-detail.dto';
@@ -77,6 +78,7 @@ export class BiayaExtraMuatanDetailController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch biaya extra muatan detail in controller',
       );

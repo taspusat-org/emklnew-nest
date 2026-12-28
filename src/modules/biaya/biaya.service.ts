@@ -8,7 +8,12 @@ import { CreateBiayaDto } from './dto/create-biaya.dto';
 import { UpdateBiayaDto } from './dto/update-biaya.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { withUuidV7, formatDateToSQL, UtilsService  } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  formatDateToSQL,
+  UtilsService,
+} from 'src/utils/utils.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -139,34 +144,22 @@ export class BiayaService {
           'b.statusaktif',
           'b.info',
           'b.modifiedby',
-          trx.raw("TO_CHAR(b.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(b.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(b.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(b.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'p.memo',
           'p.text',
           'p2.keterangancoa as coa_text',
           'p3.keterangancoa as coahut_text',
           'p4.nama as jenisorderan_text',
         ])
-        .leftJoin(
-          trx.raw('parameter as p'),
-          'b.statusaktif',
-          'p.id',
-        )
-        .leftJoin(
-          trx.raw('akunpusat as p2'),
-          'b.coa',
-          'p2.coa',
-        )
-        .leftJoin(
-          trx.raw('akunpusat as p3'),
-          'b.coahut',
-          'p3.coa',
-        )
-        .leftJoin(
-          trx.raw('jenisorder as p4'),
-          'b.jenisorder_id',
-          'p4.id',
-        );
+        .leftJoin(trx.raw('parameter as p'), 'b.statusaktif', 'p.id')
+        .leftJoin(trx.raw('akunpusat as p2'), 'b.coa', 'p2.coa')
+        .leftJoin(trx.raw('akunpusat as p3'), 'b.coahut', 'p3.coa')
+        .leftJoin(trx.raw('jenisorder as p4'), 'b.jenisorder_id', 'p4.id');
 
       if (limit > 0) {
         const offset = (page - 1) * limit;
@@ -185,25 +178,41 @@ export class BiayaService {
       );
 
       if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+        const sanitizedValue = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw("TO_CHAR(b.??, 'DD-MM-YYYY HH24:MI:SS') like ?", [
                 field,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (field === 'memo' || field === 'text') {
-              qb.orWhere(`p.${field}`, 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `p.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (field === 'coa_text') {
-              qb.orWhere('p2.keterangancoa', 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                'p2.keterangancoa',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (field === 'coahut_text') {
-              qb.orWhere('p3.keterangancoa', 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                'p3.keterangancoa',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (field === 'jenisorderan_text') {
-              qb.orWhere('p4.nama', 'like', `%${sanitizedValue}%`);
+              qb.orWhere('p4.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
             } else {
-              qb.orWhere(`b.${field}`, 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `b.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
         });
@@ -215,27 +224,27 @@ export class BiayaService {
           if (key === 'tglDari' || key === 'tglSampai') continue;
           if (!rawValue) continue;
 
-          const val = String(rawValue).replace(/\[/g, '[[]');
+          const val = String(rawValue);
 
           if (key === 'created_at' || key === 'updated_at') {
             query.andWhereRaw("TO_CHAR(b.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
               key,
-              `%${val}%`,
+              `%${escapeLike(val)}%`,
             ]);
           } else if (key === 'statusaktif') {
-            query.andWhere('b.statusaktif', 'like', `%${val}%`);
+            query.andWhere('b.statusaktif', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'memo') {
-            query.andWhere('p.memo', 'like', `%${val}%`);
+            query.andWhere('p.memo', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'text') {
-            query.andWhere('p.text', 'like', `%${val}%`);
+            query.andWhere('p.text', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'coa_text') {
-            query.andWhere('p2.keterangancoa', 'like', `%${val}%`);
+            query.andWhere('p2.keterangancoa', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'coahut_text') {
-            query.andWhere('p3.keterangancoa', 'like', `%${val}%`);
+            query.andWhere('p3.keterangancoa', 'ilike', `%${escapeLike(val)}%`);
           } else if (key === 'jenisorderan_text') {
-            query.andWhere('p4.nama', 'like', `%${val}%`);
+            query.andWhere('p4.nama', 'ilike', `%${escapeLike(val)}%`);
           } else {
-            query.andWhere(`b.${key}`, 'like', `%${val}%`);
+            query.andWhere(`b.${key}`, 'ilike', `%${escapeLike(val)}%`);
           }
         }
       }

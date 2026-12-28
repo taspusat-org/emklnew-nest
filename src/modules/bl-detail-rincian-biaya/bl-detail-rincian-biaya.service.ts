@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { CreateBlDetailRincianBiayaDto } from './dto/create-bl-detail-rincian-biaya.dto';
 import { UpdateBlDetailRincianBiayaDto } from './dto/update-bl-detail-rincian-biaya.dto';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -213,14 +213,12 @@ export class BlDetailRincianBiayaService {
       const finalData = logData.concat(pushToLogWithAction);
 
       const deletedData = await trx(this.tableName)
-        .leftJoin(
-          `${tempTableName}`,
-          `${this.tableName}.id`,
-          `${tempTableName}.id`,
-        )
-        .whereNull(`${tempTableName}.id`)
         .where(`${this.tableName}.bldetail_id`, id)
         .where(`${this.tableName}.orderanmuatan_nobukti`, orderanmuatan_nobukti)
+        .whereNotIn(
+          `${this.tableName}.id`,
+          trx(tempTableName).select('id').whereNotNull('id'),
+        )
         .del();
 
       if (insertedDataQuery.length > 0) {
@@ -306,9 +304,13 @@ export class BlDetailRincianBiayaService {
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (field === 'biayaemkl_text') {
-              qb.orWhere(`u.biayaemkl_nama`, 'ilike', `%${sanitized}%`);
+              qb.orWhere(
+                `u.biayaemkl_nama`,
+                'ilike',
+                `%${escapeLike(sanitized)}%`,
+              );
             } else {
-              qb.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+              qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
             }
           });
         });
@@ -319,9 +321,17 @@ export class BlDetailRincianBiayaService {
           const sanitizedValue = String(value);
           if (value) {
             if (key === 'biayaemkl_text') {
-              query.andWhere(`u.biayaemkl_nama`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.biayaemkl_nama`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -332,9 +342,7 @@ export class BlDetailRincianBiayaService {
         // SQL — Postgres membalas 42703 dan grid ikut 500.
         const kolom =
           this.SORT_ALIAS[sort.sortBy] ??
-          (this.SORT_COLUMNS.has(sort.sortBy)
-            ? `u.${sort.sortBy}`
-            : 'u.id');
+          (this.SORT_COLUMNS.has(sort.sortBy) ? `u.${sort.sortBy}` : 'u.id');
         query.orderBy(kolom, sort.sortDirection);
       }
 

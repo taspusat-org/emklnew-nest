@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { UpdateBiayaExtraMuatanDetailDto } from './dto/update-biaya-extra-muatan-detail.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { withUuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 
 @Injectable()
@@ -269,14 +269,14 @@ export class BiayaExtraMuatanDetailService {
     search?: string,
   ): void {
     if (search) {
-      const sanitized = String(search).replace(/\[/g, '[[]').trim();
+      const sanitized = String(search).trim();
 
       qb.where((builder: any) => {
         BiayaExtraMuatanDetailService.SEARCHABLE_COLUMNS.forEach((field) => {
           builder.orWhere(
             this.filterExpression(trx, field),
             'ilike',
-            `%${sanitized}%`,
+            `%${escapeLike(sanitized)}%`,
           );
         });
       });
@@ -289,7 +289,7 @@ export class BiayaExtraMuatanDetailService {
       if (!BiayaExtraMuatanDetailService.FILTERABLE_COLUMNS.has(key)) continue;
       if (value === null || value === undefined || value === '') continue;
 
-      const sanitized = String(value).replace(/\[/g, '[[]');
+      const sanitized = String(value);
 
       // FilterOptions mengirim parameter.id, bukan teks statusnya.
       if (key === 'statustagih_text') {
@@ -297,7 +297,11 @@ export class BiayaExtraMuatanDetailService {
         continue;
       }
 
-      qb.andWhere(this.filterExpression(trx, key), 'ilike', `%${sanitized}%`);
+      qb.andWhere(
+        this.filterExpression(trx, key),
+        'ilike',
+        `%${escapeLike(sanitized)}%`,
+      );
     }
   }
 
@@ -507,11 +511,11 @@ export class BiayaExtraMuatanDetailService {
         const mapped = BiayaExtraMuatanDetailService.BY_JOB_FILTERS[key];
         if (!mapped || !value) continue;
 
-        const sanitized = String(value).replace(/\[/g, '[[]');
+        const sanitized = String(value);
         if (mapped.exact) {
           query.andWhere(mapped.column, '=', sanitized);
         } else {
-          query.andWhere(mapped.column, 'ilike', `%${sanitized}%`);
+          query.andWhere(mapped.column, 'ilike', `%${escapeLike(sanitized)}%`);
         }
       }
 

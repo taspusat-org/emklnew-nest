@@ -3,6 +3,7 @@ import {
   Get,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { PenerimaanemkldetailService } from './penerimaanemkldetail.service';
 import { FindAllDto, FindAllParams } from 'src/common/interfaces/all.interface';
@@ -44,6 +45,7 @@ export class PenerimaanemkldetailController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch penerimaan emkl detail in controller',
       );

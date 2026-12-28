@@ -13,6 +13,7 @@ import {
   formatDateToSQL,
   UtilsService,
   parseNumberWithSeparators,
+  escapeLike,
 } from 'src/utils/utils.service';
 
 function normalizeMinimalProfit(value: any): number | null {
@@ -198,8 +199,12 @@ export class ManagermarketingheaderService {
           'u.statusaktif', // dibayarke (text)
           'u.info', // info (text)
           'u.modifiedby', // modifiedby (varchar(200))
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"), // created_at (datetime)
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"), // updated_at (datetime)
+          trx.raw(
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ), // created_at (datetime)
+          trx.raw(
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ), // updated_at (datetime)
           'p.memo',
           'p.text',
           'p2.text as statusmentor_text',
@@ -207,21 +212,9 @@ export class ManagermarketingheaderService {
           'p3.text as statusleader_text',
           'p3.memo as statusleader_memo',
         ])
-        .leftJoin(
-          trx.raw('parameter as p'),
-          'u.statusaktif',
-          'p.id',
-        )
-        .leftJoin(
-          trx.raw('parameter as p2'),
-          'u.statusmentor',
-          'p2.id',
-        )
-        .leftJoin(
-          trx.raw('parameter as p3'),
-          'u.statusleader',
-          'p3.id',
-        );
+        .leftJoin(trx.raw('parameter as p'), 'u.statusaktif', 'p.id')
+        .leftJoin(trx.raw('parameter as p2'), 'u.statusmentor', 'p2.id')
+        .leftJoin(trx.raw('parameter as p3'), 'u.statusleader', 'p3.id');
 
       if (limit > 0) {
         const offset = (page - 1) * limit;
@@ -240,10 +233,14 @@ export class ManagermarketingheaderService {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
                 field,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else {
-              qb.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `u.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
         });
@@ -260,12 +257,16 @@ export class ManagermarketingheaderService {
               key === 'editing_at' ||
               key === 'tgljatuhtempo'
             ) {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

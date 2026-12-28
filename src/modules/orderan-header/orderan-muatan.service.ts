@@ -9,6 +9,7 @@ import {
   withUuidV7,
   formatDateToSQL,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LocksService } from '../locks/locks.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -347,11 +348,11 @@ export class OrderanMuatanService {
       );
       console.log('searchFields', searchFields);
       if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
+        const sanitized = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
-            qb.orWhere(`u.${field}`, 'like', `%${sanitized}%`);
+            qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           });
         });
       }
@@ -372,7 +373,7 @@ export class OrderanMuatanService {
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
 
           if (
             key === 'tglDari' ||
@@ -388,53 +389,89 @@ export class OrderanMuatanService {
             if (key === 'created_at' || key === 'updated_at') {
               query.andWhereRaw(
                 "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
-                [key, `%${sanitizedValue}%`],
+                [key, `%${escapeLike(sanitizedValue)}%`],
               );
             } else if (key === 'tglbukti') {
               query.andWhereRaw("TO_CHAR(header.??, 'DD-MM-YYYY') LIKE ?", [
                 key,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (key === 'jenisorder_text') {
               query.andWhere(
                 'jenisorderan.nama',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'container_text') {
-              query.andWhere('container.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'container.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'shipper_text') {
-              query.andWhere('shipper.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'shipper.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'tujuankapal_text') {
-              query.andWhere('tujuankapal.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'tujuankapal.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'marketing_text') {
-              query.andWhere('marketing.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'marketing.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'schedule_id') {
               query.andWhere('schedulekapal.id', '=', sanitizedValue);
             } else if (key === 'schedule_text') {
               query.andWhere(
                 'schedulekapal.voyberangkat',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'pelayarancontainer_text') {
-              query.andWhere('pelayaran.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'pelayaran.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'jenismuatan_text') {
-              query.andWhere('jenismuatan.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'jenismuatan.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'sandarkapal_text') {
-              query.andWhere('sandarkapal.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'sandarkapal.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'lokasistuffing_text') {
               query.andWhere(
                 'hargatrucking.keterangan',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'emkllain_text') {
-              query.andWhere('emkl.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'emkl.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'daftarbl_id') {
               query.andWhere('daftarbl.id', '=', sanitizedValue);
             } else if (key === 'daftarbl_text') {
-              query.andWhere('daftarbl.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'daftarbl.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'tradoluar_text') {
               query.andWhere('pivot.tradoluar', '=', sanitizedValue);
             } else if (key === 'pisahbl_text') {
@@ -456,7 +493,11 @@ export class OrderanMuatanService {
             } else if (key === 'approval_text') {
               query.andWhere('pivot.approval', '=', sanitizedValue);
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

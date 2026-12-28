@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { HttpException, Injectable } from '@nestjs/common';
 import { getPrinters, print } from 'pdf-to-printer';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -44,6 +44,9 @@ export class PrinterService {
         message: 'Document successfully sent to printer',
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Failed to send document to printer:', error);
       throw new Error('Failed to send document to printer.');
     } finally {

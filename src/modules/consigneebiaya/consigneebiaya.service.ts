@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { HttpException, Injectable } from '@nestjs/common';
+import { escapeLike } from 'src/utils/utils.service';
 import { CreateConsigneebiayaDto } from './dto/create-consigneebiaya.dto';
 import { UpdateConsigneebiayaDto } from './dto/update-consigneebiaya.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -25,9 +26,7 @@ export class ConsigneebiayaService {
         };
       }
       const query = trx
-        .from(
-          trx.raw(`${this.tableName} as consigneebiaya`),
-        )
+        .from(trx.raw(`${this.tableName} as consigneebiaya`))
         .select(
           'consigneebiaya.id',
           'consigneebiaya.consignee_id',
@@ -62,23 +61,27 @@ export class ConsigneebiayaService {
         (k) => !excludeSearchKeys.includes(k) && filters![k],
       );
       if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
+        const sanitized = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw(
                 "TO_CHAR(consigneebiaya.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
-                [field, `%${sanitized}%`],
+                [field, `%${escapeLike(sanitized)}%`],
               );
             } else if (field === 'biayaemkl_nama') {
-              qb.orWhere('p1.nama', 'like', `%${sanitized}%`);
+              qb.orWhere('p1.nama', 'ilike', `%${escapeLike(sanitized)}%`);
             } else if (field === 'container_nama') {
-              qb.orWhere('p2.nama', 'like', `%${sanitized}%`);
+              qb.orWhere('p2.nama', 'ilike', `%${escapeLike(sanitized)}%`);
             } else if (field === 'emkl_nama') {
-              qb.orWhere('p3.nama', 'like', `%${sanitized}%`);
+              qb.orWhere('p3.nama', 'ilike', `%${escapeLike(sanitized)}%`);
             } else {
-              qb.orWhere(`consigneebiaya.${field}`, 'like', `%${sanitized}%`);
+              qb.orWhere(
+                `consigneebiaya.${field}`,
+                'ilike',
+                `%${escapeLike(sanitized)}%`,
+              );
             }
           });
         });
@@ -86,25 +89,37 @@ export class ConsigneebiayaService {
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
 
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
               query.andWhereRaw(
                 "TO_CHAR(consigneebiaya.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
-                [key, `%${sanitizedValue}%`],
+                [key, `%${escapeLike(sanitizedValue)}%`],
               );
             } else if (key === 'biayaemkl_nama') {
-              query.andWhere('p1.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p1.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'container_nama') {
-              query.andWhere('p2.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p2.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'emkl_nama') {
-              query.andWhere('p3.nama', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p3.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
               query.andWhere(
                 `consigneebiaya.${key}`,
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             }
           }
@@ -119,6 +134,9 @@ export class ConsigneebiayaService {
         data: result,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error in findAll Consignee Detail', error);
       throw new Error(error);
     }

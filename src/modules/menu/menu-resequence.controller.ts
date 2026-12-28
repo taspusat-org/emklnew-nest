@@ -1,4 +1,12 @@
-import { Controller, Put, Body, Param, Req, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Put,
+  Body,
+  Param,
+  Req,
+  UseGuards,
+  HttpException,
+} from '@nestjs/common';
 import { MenuService } from './menu.service';
 import { AuthGuard } from '../auth/auth.guard';
 import { dbMssql } from 'src/common/utils/db';
@@ -32,6 +40,7 @@ export class MenuResequenceController {
     } catch (error) {
       await trx.rollback();
       console.error('Error resequencing menu:', error);
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to resequence menu');
     }
   }

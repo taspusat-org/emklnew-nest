@@ -42,7 +42,10 @@ import {
 } from 'src/common/interfaces/all.interface';
 import { ExportJobService } from 'src/common/report/export-job.service';
 import { ReportJobService } from 'src/common/report/report-job.service';
-import { ReportAkuntansiDto, ReportAkuntansiSchema } from './dto/report-akuntansi.dto';
+import {
+  ReportAkuntansiDto,
+  ReportAkuntansiSchema,
+} from './dto/report-akuntansi.dto';
 
 const isLockTimeout = (error: any): boolean =>
   error?.code === '55P03' ||
@@ -195,7 +198,8 @@ export class AkuntansiController {
   @UseGuards(AuthGuard)
   @Post('report')
   report(
-    @Body(new ZodValidationPipe(ReportAkuntansiSchema)) body: ReportAkuntansiDto,
+    @Body(new ZodValidationPipe(ReportAkuntansiSchema))
+    body: ReportAkuntansiDto,
     @Req() req,
   ) {
     const { mrtName, search, filters, sortBy, sortDirection, judullaporan } =

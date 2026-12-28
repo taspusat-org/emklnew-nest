@@ -16,6 +16,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { toNumber } from 'src/utils/field-helpers';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -75,20 +76,24 @@ export class ShipperService {
             // callback grup dievaluasi tidak ikut ter-compile (hilang diam-diam)
             query.orWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (dateOnlyFields.includes(field)) {
             query.orWhereRaw("to_char(u.??, 'DD-MM-YYYY') ilike ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (numberFields.includes(field)) {
             query.orWhereRaw('u.??::text ilike ?', [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `u.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -103,18 +108,21 @@ export class ShipperService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (dateOnlyFields.includes(key)) {
         qb.andWhereRaw("to_char(u.??, 'DD-MM-YYYY') ilike ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (numberFields.includes(key)) {
-        qb.andWhereRaw('u.??::text ilike ?', [key, `%${sanitizedValue}%`]);
+        qb.andWhereRaw('u.??::text ilike ?', [
+          key,
+          `%${escapeLike(sanitizedValue)}%`,
+        ]);
       } else {
         // ✅ prefix u. agar konsisten dengan alias view
-        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -314,7 +322,7 @@ export class ShipperService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -609,7 +617,7 @@ export class ShipperService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },

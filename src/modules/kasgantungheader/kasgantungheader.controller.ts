@@ -274,7 +274,10 @@ export class KasgantungheaderController {
     const stamp =
       `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
       `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    const nobukti = String(header.nobukti ?? '').replace(/[^A-Za-z0-9_-]+/g, '');
+    const nobukti = String(header.nobukti ?? '').replace(
+      /[^A-Za-z0-9_-]+/g,
+      '',
+    );
 
     return this.exportJobService.start({
       filename: `kas_gantung_${nobukti}_${stamp}.xlsx`,
@@ -356,6 +359,7 @@ export class KasgantungheaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

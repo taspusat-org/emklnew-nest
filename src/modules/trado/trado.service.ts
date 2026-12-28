@@ -1,9 +1,11 @@
 import {
+  BadRequestException,
   ConflictException,
   HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { RedisService } from 'src/common/redis/redis.service';
@@ -12,6 +14,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { dbMssql } from 'src/common/utils/db';
@@ -74,19 +77,27 @@ export class TradoService {
     const dateFields = ['created_at', 'updated_at'];
 
     if (search && filters && Object.keys(filters).length > 0) {
-      const sanitizedValue = String(search).trim();
+      const sanitizedValue = escapeLike(String(search).trim());
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
             query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (field === 'statusaktif') {
             // Cari berdasarkan teks status aktif, bukan id UUID.
-            query.orWhere('u.statusaktif_text', 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              'u.statusaktif_text',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `u.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -97,17 +108,18 @@ export class TradoService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const sanitizedValue = String(rawValue);
+      const sanitizedValue = escapeLike(String(rawValue));
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'statusaktif') {
-        // Filter status aktif memakai id parameter (exact match).
-        qb.andWhere('u.statusaktif', sanitizedValue);
+        // Filter status aktif memakai id parameter (exact match, bukan ILIKE,
+        // jadi pakai nilai mentah tanpa escape).
+        qb.andWhere('u.statusaktif', String(rawValue));
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -199,8 +211,12 @@ export class TradoService {
         filters,
         search,
         page,
-        limit,
+        limit: limitMentah,
       } = createTradoDto;
+      // limit bisa datang sebagai string dari body; tanpa Number() seluruh
+      // aritmetika halaman jadi perangkaian string ("0" + "10" = "010") dan
+      // tanpa limit sama sekali pageNumber jadi NaN.
+      const limit = Number(limitMentah) > 0 ? Number(limitMentah) : 50;
 
       const uuid = await uuidV7(trx);
 
@@ -334,7 +350,12 @@ export class TradoService {
     } catch (error) {
       if (error instanceof HttpException) throw error;
       if (this.isForeignKeyError(error)) {
-        throw new ConflictException('Status Aktif yang dipilih tidak valid.');
+        // 23503 saat ADD/EDIT = id status aktif tidak ada di tabel parameter,
+        // jadi ini salah input client (400). 409 dipakai untuk bentrok data
+        // yang masih dipakai (lihat delete()).
+        throw new BadRequestException([
+          { path: ['statusaktif'], message: 'Status Aktif tidak valid' },
+        ]);
       }
       throw new Error(`Error creating trado: ${error.message}`);
     }
@@ -373,7 +394,9 @@ export class TradoService {
       .modify((qb: any) => this.applyFilters(qb, safeFilters, search));
 
     if (sortBy === 'statusaktif') {
-      query.orderBy('u.statusaktif_text', 'asc');
+      // Arah WAJIB ikut sortDirection; dipatok 'asc' bikin klik header kedua
+      // (desc) tidak mengubah apa pun.
+      query.orderBy('u.statusaktif_text', sortDirection);
     } else {
       query.orderBy(`u.${sortBy}`, sortDirection);
     }
@@ -472,7 +495,9 @@ export class TradoService {
       query.modify((qb) => this.applyFilters(qb, safeFilters, search));
 
       if (sortBy === 'statusaktif') {
-        query.orderBy('u.statusaktif_text', 'asc');
+        // Arah WAJIB ikut sortDirection; dipatok 'asc' bikin klik header kedua
+        // (desc) tidak mengubah apa pun.
+        query.orderBy('u.statusaktif_text', sortDirection);
       } else {
         query.orderBy(`u.${sortBy}`, sortDirection);
       }
@@ -574,8 +599,10 @@ export class TradoService {
         sortDirection = 'asc',
         filters,
         search,
-        limit,
+        limit: limitMentah,
       } = data;
+      // Lihat catatan di create(): limit WAJIB angka.
+      const limit = Number(limitMentah) > 0 ? Number(limitMentah) : 50;
 
       // Bangun payload update — uppercase hanya nama & keterangan. JANGAN ikut
       // menulis created_at (akan reset tanggal dibuat setiap edit).
@@ -715,7 +742,12 @@ export class TradoService {
       console.error('Error updating trado:', error);
       if (error instanceof HttpException) throw error;
       if (this.isForeignKeyError(error)) {
-        throw new ConflictException('Status Aktif yang dipilih tidak valid.');
+        // 23503 saat ADD/EDIT = id status aktif tidak ada di tabel parameter,
+        // jadi ini salah input client (400). 409 dipakai untuk bentrok data
+        // yang masih dipakai (lihat delete()).
+        throw new BadRequestException([
+          { path: ['statusaktif'], message: 'Status Aktif tidak valid' },
+        ]);
       }
       throw new Error('Failed to update trado');
     }
@@ -723,6 +755,13 @@ export class TradoService {
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
+      // lockAndDestroy memulangkan `true` (bukan error) saat baris tidak ada,
+      // sehingga tanpa cek ini DELETE id ngawur balas 200 "deleted".
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException('DATA TRADO TIDAK DITEMUKAN.');
+      }
+
       const deletedData = await this.utilsService.lockAndDestroy(
         id,
         this.tableName,

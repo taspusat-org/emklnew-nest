@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isRecordExistCI } from 'src/utils/utils.service';
+import { isRecordExist, isRecordExistCI } from 'src/utils/utils.service';
 export const CreateJenisOrderanSchema = z.object({
   nama: z
     .string()
@@ -19,10 +19,24 @@ export const CreateJenisOrderanSchema = z.object({
 
   // statusaktif menyimpan id parameter (varchar UUID), bukan angka. Jangan
   // z.number() — frontend mengirim id string sehingga z.number() menolaknya.
-  statusformat: z.string().min(1, { message: 'Format is required' }),
+  // Constraint FK ke parameter sudah di-drop, jadi id acuan yang tidak ada
+  // TIDAK lagi ditolak database. Pengecekannya pindah ke sini.
+  statusformat: z
+    .string()
+    .trim()
+    .min(1, { message: 'Format is required' })
+    .refine(async (v) => await isRecordExist('id', v, 'parameter'), {
+      message: 'Format tidak valid',
+    }),
   statusformat_text: z.string().nullable().optional(),
 
-  statusaktif: z.string().min(1, { message: 'Status Aktif is required' }),
+  statusaktif: z
+    .string()
+    .trim()
+    .min(1, { message: 'Status Aktif is required' })
+    .refine(async (v) => await isRecordExist('id', v, 'parameter'), {
+      message: 'Status Aktif tidak valid',
+    }),
   text: z.string().nullable().optional(),
 
   info: z.string().nullable().optional(),

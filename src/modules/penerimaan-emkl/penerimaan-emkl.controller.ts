@@ -117,6 +117,7 @@ export class PenerimaanEmklController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch penerimaan emkl');
     }
   }
@@ -137,11 +138,7 @@ export class PenerimaanEmklController {
     try {
       data.modifiedby = req.user?.user?.username || 'unknown';
 
-      const result = await this.penerimaanEmklService.update(
-        dataId,
-        data,
-        trx,
-      );
+      const result = await this.penerimaanEmklService.update(dataId, data, trx);
 
       await trx.commit();
       return result;
@@ -216,6 +213,7 @@ export class PenerimaanEmklController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

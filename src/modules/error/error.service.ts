@@ -9,7 +9,7 @@ import { dbMssql, dbMysqlTes } from 'src/common/utils/db';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import Redis from 'ioredis';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { Workbook } from 'exceljs';
 import * as fs from 'fs';
@@ -74,12 +74,12 @@ export class ErrorService {
       if (search) {
         query.where((builder) => {
           builder
-            .orWhere('kode', 'like', `%${search}%`)
-            .orWhere('ket', 'like', `%${search}%`)
+            .orWhere('kode', 'ilike', `%${escapeLike(search)}%`)
+            .orWhere('ket', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.memo', 'like', `%${search}%`)
+            .orWhere('p.memo', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.text', 'like', `%${search}%`);
+            .orWhere('p.text', 'ilike', `%${escapeLike(search)}%`);
         });
       }
 
@@ -89,12 +89,12 @@ export class ErrorService {
             if (key === 'created_at' || key === 'updated_at') {
               query.andWhereRaw(
                 "COALESCE(TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS'), ' ') LIKE ?",
-                [key, `%${value}%`],
+                [key, `%${escapeLike(value)}%`],
               );
             } else if (key === 'text' || key === 'memo') {
               query.andWhere(`p.${key}`, '=', value);
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${value}%`);
+              query.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
             }
           }
         }
@@ -177,12 +177,12 @@ export class ErrorService {
       if (search) {
         query.where((builder) => {
           builder
-            .orWhere('kode', 'like', `%${search}%`)
-            .orWhere('ket', 'like', `%${search}%`)
+            .orWhere('kode', 'ilike', `%${escapeLike(search)}%`)
+            .orWhere('ket', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.memo', 'like', `%${search}%`)
+            .orWhere('p.memo', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.text', 'like', `%${search}%`);
+            .orWhere('p.text', 'ilike', `%${escapeLike(search)}%`);
         });
       }
 
@@ -192,12 +192,12 @@ export class ErrorService {
             if (key === 'created_at' || key === 'updated_at') {
               query.andWhereRaw(
                 "COALESCE(TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS'), ' ') LIKE ?",
-                [key, `%${value}%`],
+                [key, `%${escapeLike(value)}%`],
               );
             } else if (key === 'text' || key === 'memo') {
               query.andWhere(`p.${key}`, '=', value);
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${value}%`);
+              query.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
             }
           }
         }
@@ -266,12 +266,12 @@ export class ErrorService {
       if (search) {
         query.where((builder) => {
           builder
-            .orWhere('kode', 'like', `%${search}%`)
-            .orWhere('ket', 'like', `%${search}%`)
+            .orWhere('kode', 'ilike', `%${escapeLike(search)}%`)
+            .orWhere('ket', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.memo', 'like', `%${search}%`)
+            .orWhere('p.memo', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.text', 'like', `%${search}%`);
+            .orWhere('p.text', 'ilike', `%${escapeLike(search)}%`);
         });
       }
 
@@ -279,14 +279,14 @@ export class ErrorService {
         for (const [key, value] of Object.entries(filters)) {
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${value}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(value)}%`],
+              );
             } else if (key === 'text' || key === 'memo') {
               query.andWhere(`p.${key}`, '=', value);
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${value}%`);
+              query.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
             }
           }
         }
@@ -611,12 +611,12 @@ export class ErrorService {
       if (search) {
         query.where((builder) => {
           builder
-            .orWhere('kode', 'like', `%${search}%`)
-            .orWhere('ket', 'like', `%${search}%`)
+            .orWhere('kode', 'ilike', `%${escapeLike(search)}%`)
+            .orWhere('ket', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.memo', 'like', `%${search}%`)
+            .orWhere('p.memo', 'ilike', `%${escapeLike(search)}%`)
 
-            .orWhere('p.text', 'like', `%${search}%`);
+            .orWhere('p.text', 'ilike', `%${escapeLike(search)}%`);
         });
       }
 
@@ -626,12 +626,12 @@ export class ErrorService {
             if (key === 'created_at' || key === 'updated_at') {
               query.andWhereRaw(
                 "COALESCE(TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS'), ' ') LIKE ?",
-                [key, `%${value}%`],
+                [key, `%${escapeLike(value)}%`],
               );
             } else if (key === 'text' || key === 'memo') {
               query.andWhere(`p.${key}`, '=', value);
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${value}%`);
+              query.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
             }
           }
         }

@@ -1,8 +1,10 @@
 import {
+  BadRequestException,
   HttpException,
   HttpStatus,
   Injectable,
   InternalServerErrorException,
+  NotFoundException,
 } from '@nestjs/common';
 import { CreatePengeluaranemklgantungheaderDto } from './dto/create-pengeluaranemklgantungheader.dto';
 import { UpdatePengeluaranemklgantungheaderDto } from './dto/update-pengeluaranemklgantungheader.dto';
@@ -11,6 +13,7 @@ import {
   withUuidV7,
   formatDateToSQL,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { tandatanya } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -74,10 +77,25 @@ export class PengeluaranemklgantungheaderService {
           insertData[field] = insertData[field].toUpperCase();
         }
       });
+      // knex menolak binding undefined SEBELUM query jalan, jadi penjagaan
+      // `!parameter` di bawah tidak pernah tercapai dan SIMPAN balas 500.
+      if (!String(data.format ?? '').trim()) {
+        throw new BadRequestException([
+          { path: ['format'], message: 'FORMAT WAJIB DIISI' },
+        ]);
+      }
       const parameter = await trx('parameter')
         .select('grp', 'subgrp')
         .where('id', data.format)
         .first();
+      // FORMAT yang tidak ada di tabel parameter bikin `parameter` undefined,
+      // dan baris di bawah dulu langsung membaca .grp — SIMPAN balas 500 tanpa
+      // petunjuk apa pun. Ini isian yang salah, jadi 400 dengan path field-nya.
+      if (!parameter) {
+        throw new BadRequestException([
+          { path: ['format'], message: 'FORMAT tidak valid' },
+        ]);
+      }
       grp = parameter.grp;
       subgrp = parameter.subgrp;
       const nomorBukti = await this.runningNumberService.generateRunningNumber(
@@ -93,7 +111,9 @@ export class PengeluaranemklgantungheaderService {
         .insert(await withUuidV7(trx, insertData))
         .returning('*');
 
-      if (data.details.length > 0) {
+      // `data.details` bisa tidak ada sama sekali (mis. request tanpa detail):
+      // `.length` pada undefined melempar TypeError dan balas 500.
+      if ((data.details ?? []).length > 0) {
         const detailsWithNobukti = data.details.map((detail: any) => {
           const { nobukti, ...rest } = detail;
           return {
@@ -140,8 +160,16 @@ export class PengeluaranemklgantungheaderService {
         dataIndex,
       };
     } catch (error) {
-      console.log(error);
-      throw new Error(`Error: ${error}`);
+      // HttpException JANGAN dibungkus ulang: 400 dari validasi isian ikut
+      // berubah jadi Error biasa, dan controller memulangkannya sebagai 500
+      // tanpa pesan field apa pun. Pola yang sama dipakai di delete().
+      if (error instanceof HttpException) {
+        throw error;
+      }
+      console.error(error);
+      throw new InternalServerErrorException(
+        'TERJADI KESALAHAN PADA SISTEM. SILAKAN COBA LAGI ATAU HUBUNGI ADMINISTRATOR.',
+      );
     }
   }
 
@@ -243,6 +271,15 @@ export class PengeluaranemklgantungheaderService {
           ? "'DD-MM-YYYY HH24:MI:SS'"
           : null;
 
+    // `jenisposting` bertipe bigint. `ilike` langsung ke kolom non-teks
+    // melempar 42883 (operator does not exist: bigint ~~* unknown) dan
+    // menggagalkan SELURUH pencarian/filter modul ini. Pola `??::text ilike ?`
+    // sama dengan emkl & estimasi-biaya-header.
+    const likeKolom = (col: string, pola: string): [string, string[]] => [
+      `${col}::text ilike ?`,
+      [pola],
+    ];
+
     const searchFields = Object.keys(filters || {}).filter(
       (k) => !excludeSearchKeys.includes(k),
     );
@@ -256,10 +293,11 @@ export class PengeluaranemklgantungheaderService {
           const fmt = kolomTanggal(field);
           if (fmt) {
             inner.orWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else {
-            inner.orWhere(col, 'ilike', `%${sanitized}%`);
+            const [sql, bind] = likeKolom(col, `%${escapeLike(sanitized)}%`);
+            inner.orWhereRaw(sql, bind);
           }
         });
       });
@@ -275,9 +313,12 @@ export class PengeluaranemklgantungheaderService {
       const value = String(rawValue);
       const fmt = kolomTanggal(key);
       if (fmt) {
-        qb.andWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [`%${value}%`]);
+        qb.andWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [
+          `%${escapeLike(value)}%`,
+        ]);
       } else {
-        qb.andWhere(col, 'ilike', `%${value}%`);
+        const [sql, bind] = likeKolom(col, `%${escapeLike(value)}%`);
+        qb.andWhereRaw(sql, bind);
       }
     });
   }
@@ -717,13 +758,30 @@ export class PengeluaranemklgantungheaderService {
         dataIndex,
       };
     } catch (error) {
-      console.log(error);
-      throw new Error(`Error: ${error}`);
+      // HttpException JANGAN dibungkus ulang: 400 dari validasi isian ikut
+      // berubah jadi Error biasa, dan controller memulangkannya sebagai 500
+      // tanpa pesan field apa pun. Pola yang sama dipakai di delete().
+      if (error instanceof HttpException) {
+        throw error;
+      }
+      console.error(error);
+      throw new InternalServerErrorException(
+        'TERJADI KESALAHAN PADA SISTEM. SILAKAN COBA LAGI ATAU HUBUNGI ADMINISTRATOR.',
+      );
     }
   }
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
+      // `lockAndDestroy` memulangkan `true` kalau barisnya tidak ada, bukan
+      // error — tanpa cek ini DELETE id asing dijawab 200 "berhasil".
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException(
+          'DATA PENGELUARAN EMKL GANTUNG HEADER TIDAK DITEMUKAN.',
+        );
+      }
+
       const deletedDataDetail = await this.utilsService.lockAndDestroy(
         id,
         'pengeluaranemklgantungdetail',

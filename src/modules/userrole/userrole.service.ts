@@ -8,7 +8,7 @@ import {
 import { CreateUserroleDto } from './dto/create-userrole.dto';
 import { UpdateUserroleDto } from './dto/update-userrole.dto';
 import { dbMssql } from 'src/common/utils/db';
-import { uuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, uuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -76,10 +76,14 @@ export class UserroleService {
           if (dateFields.includes(field)) {
             inner.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else {
-            inner.orWhere(this.columnFor(field), 'ilike', `%${sanitized}%`);
+            inner.orWhere(
+              this.columnFor(field),
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           }
         });
       });
@@ -94,10 +98,14 @@ export class UserroleService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
-        qb.andWhere(this.columnFor(key), 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(
+          this.columnFor(key),
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       }
     });
   }

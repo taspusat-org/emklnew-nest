@@ -1,9 +1,11 @@
 import {
+  BadRequestException,
   ConflictException,
   HttpException,
   Injectable,
   InternalServerErrorException,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { RedisService } from 'src/common/redis/redis.service';
@@ -12,6 +14,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { LocksService } from '../locks/locks.service';
@@ -78,19 +81,27 @@ export class JenisprosesfeeService {
     const dateFields = ['created_at', 'updated_at'];
 
     if (search && filters && Object.keys(filters).length > 0) {
-      const sanitizedValue = String(search).trim();
+      const sanitizedValue = escapeLike(String(search).trim());
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
             query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (field === 'statusaktif') {
             // Cari berdasarkan teks status aktif, bukan id UUID.
-            query.orWhere('u.statusaktif_text', 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              'u.statusaktif_text',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `u.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -101,17 +112,18 @@ export class JenisprosesfeeService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const sanitizedValue = String(rawValue);
+      const nilaiMentah = String(rawValue);
+      const sanitizedValue = escapeLike(nilaiMentah);
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'statusaktif') {
         // Filter status aktif memakai id parameter (exact match).
-        qb.andWhere('u.statusaktif', sanitizedValue);
+        qb.andWhere('u.statusaktif', nilaiMentah);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -137,7 +149,7 @@ export class JenisprosesfeeService {
     const dir = sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
     switch (sortBy) {
       case 'statusaktif':
-        return { col: 'statusaktif_text', dir: 'asc' }; // findAll: hardcode 'asc'
+        return { col: 'statusaktif_text', dir };
       default:
         return { col: sortBy, dir };
     }
@@ -336,7 +348,12 @@ export class JenisprosesfeeService {
     } catch (error) {
       if (error instanceof HttpException) throw error;
       if (this.isForeignKeyError(error)) {
-        throw new ConflictException('Status Aktif yang dipilih tidak valid.');
+        // 400, bukan 409: statusaktif yang tidak ada di tabel parameter adalah
+        // isian yang salah, bentuknya disamakan dengan issue zod supaya form
+        // bisa menempelkan pesannya ke field yang bersangkutan.
+        throw new BadRequestException([
+          { path: ['statusaktif'], message: 'Status Aktif tidak valid' },
+        ]);
       }
       throw new Error(`Error creating jenis proses fee: ${error.message}`);
     }
@@ -375,7 +392,9 @@ export class JenisprosesfeeService {
       .modify((qb: any) => this.applyFilters(qb, safeFilters, search));
 
     if (sortBy === 'statusaktif') {
-      query.orderBy('u.statusaktif_text', 'asc');
+      // IKUT sortDirection. Dulu 'asc' di-hardcode, jadi klik header STATUS
+      // AKTIF untuk urutan turun tidak mengubah apa pun.
+      query.orderBy('u.statusaktif_text', sortDirection);
     } else {
       query.orderBy(`u.${sortBy}`, sortDirection);
     }
@@ -516,7 +535,8 @@ export class JenisprosesfeeService {
       query.modify((qb) => this.applyFilters(qb, safeFilters, search));
 
       if (sortBy === 'statusaktif') {
-        query.orderBy('u.statusaktif_text', 'asc');
+        // IKUT sortDirection, lihat catatan di buildExportQuery.
+        query.orderBy('u.statusaktif_text', sortDirection);
       } else {
         query.orderBy(`u.${sortBy}`, sortDirection);
       }
@@ -611,7 +631,7 @@ export class JenisprosesfeeService {
       const existedData = await trx(this.tableName).where('id', id).first();
 
       if (!existedData) {
-        throw new Error('Jenis proses fee not found');
+        throw new NotFoundException('DATA JENIS PROSES FEE TIDAK DITEMUKAN.');
       }
 
       const {
@@ -619,8 +639,12 @@ export class JenisprosesfeeService {
         sortDirection = 'asc',
         filters,
         search,
-        limit,
+        limit: limitMentah,
       } = data;
+      // limit WAJIB angka: dari query string isinya string ('50'), dan
+      // `dataIndex += limit` lalu menyambung teks ('0' + '50' = '050')
+      // sehingga itemIndex ngaco. Tanpa limit sama sekali, pageNumber jadi NaN.
+      const limit = Number(limitMentah) > 0 ? Number(limitMentah) : 50;
 
       // Bangun payload update — uppercase hanya nama & keterangan. JANGAN ikut
       // menulis created_at (akan reset tanggal dibuat setiap edit).
@@ -760,7 +784,12 @@ export class JenisprosesfeeService {
       console.error('Error updating jenis proses fee:', error);
       if (error instanceof HttpException) throw error;
       if (this.isForeignKeyError(error)) {
-        throw new ConflictException('Status Aktif yang dipilih tidak valid.');
+        // 400, bukan 409: statusaktif yang tidak ada di tabel parameter adalah
+        // isian yang salah, bentuknya disamakan dengan issue zod supaya form
+        // bisa menempelkan pesannya ke field yang bersangkutan.
+        throw new BadRequestException([
+          { path: ['statusaktif'], message: 'Status Aktif tidak valid' },
+        ]);
       }
       throw new Error('Failed to update jenis proses fee');
     }
@@ -768,6 +797,13 @@ export class JenisprosesfeeService {
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
+      // `lockAndDestroy` memulangkan `true` kalau barisnya tidak ada, bukan
+      // error — tanpa cek ini DELETE id asing dijawab 200 "berhasil".
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException('DATA JENIS PROSES FEE TIDAK DITEMUKAN.');
+      }
+
       const deletedData = await this.utilsService.lockAndDestroy(
         id,
         this.tableName,

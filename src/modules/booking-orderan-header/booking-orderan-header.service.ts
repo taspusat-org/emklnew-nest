@@ -14,6 +14,7 @@ import {
   withUuidV7,
   formatDateToSQL,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { GlobalService } from '../global/global.service';
 import { RedisService } from 'src/common/redis/redis.service';
@@ -407,39 +408,55 @@ export class BookingOrderanHeaderService {
       }
 
       if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]');
+        const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('u.nobukti', 'like', `%${sanitizedValue}%`)
+            .orWhere('u.nobukti', 'ilike', `%${escapeLike(sanitizedValue)}%`)
             .orWhereRaw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') LIKE ?", [
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ])
-            .orWhere('bankdari.keterangan', 'like', `%${sanitizedValue}%`)
-            .orWhere('bankke.keterangan', 'like', `%${sanitizedValue}%`)
-            .orWhere('coadebet.keterangancoa', 'like', `%${sanitizedValue}%`)
-            .orWhere('coakredit.keterangancoa', 'like', `%${sanitizedValue}%`)
-            .orWhere('p.keterangan', 'like', `%${sanitizedValue}%`)
-            .orWhere('u.nowarkat', 'like', `%${sanitizedValue}%`)
+            .orWhere(
+              'bankdari.keterangan',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere(
+              'bankke.keterangan',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere(
+              'coadebet.keterangancoa',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere(
+              'coakredit.keterangancoa',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere('p.keterangan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.nowarkat', 'ilike', `%${escapeLike(sanitizedValue)}%`)
             .orWhereRaw("TO_CHAR(u.tgljatuhtempo, 'DD-MM-YYYY') LIKE ?", [
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ])
-            .orWhere('u.keterangan', 'like', `%${sanitizedValue}%`)
-            .orWhere('u.nominal', 'like', `%${sanitizedValue}%`)
-            .orWhere('u.modifiedby', 'like', `%${sanitizedValue}%`)
+            .orWhere('u.keterangan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.nominal', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.modifiedby', 'ilike', `%${escapeLike(sanitizedValue)}%`)
             .orWhereRaw(
               "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
-              [`%${sanitizedValue}%`],
+              [`%${escapeLike(sanitizedValue)}%`],
             )
             .orWhereRaw(
               "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
-              [`%${sanitizedValue}%`],
+              [`%${escapeLike(sanitizedValue)}%`],
             );
         });
       }
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
 
           if (key === 'tglDari' || key === 'tglSampai') {
             continue; // Lewati filter jika key adalah 'tglDari' atau 'tglSampai'
@@ -449,41 +466,49 @@ export class BookingOrderanHeaderService {
             if (key === 'created_at' || key === 'updated_at') {
               query.andWhereRaw(
                 "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
-                [key, `%${sanitizedValue}%`],
+                [key, `%${escapeLike(sanitizedValue)}%`],
               );
             } else if (key === 'tglbukti' || key === 'tgljatuhtempo') {
               query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY') LIKE ?", [
                 key,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else if (key === 'coadebet_text') {
               query.andWhere(
                 'coadebet.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coakredit_text') {
               query.andWhere(
                 'coakredit.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'bankdari_text') {
               query.andWhere(
                 'bankdari.keterangan',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'bankke_text') {
               query.andWhere(
                 'bankke.keterangan',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'alatbayar_text') {
-              query.andWhere('p.keterangan', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p.keterangan',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

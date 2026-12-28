@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { CreateEstimasiBiayaDetailBiayaDto } from './dto/create-estimasi-biaya-detail-biaya.dto';
 import { UpdateEstimasiBiayaDetailBiayaDto } from './dto/update-estimasi-biaya-detail-biaya.dto';
-import { withUuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -211,14 +211,16 @@ export class EstimasiBiayaDetailBiayaService {
 
       const finalData = logData.concat(pushToLogWithAction);
 
+      // JANGAN leftJoin + whereNull di DELETE: knex mengompilasinya jadi
+      // `delete ... using temp where temp.id is null and tabel.id = temp.id`,
+      // dan syarat itu TIDAK PERNAH benar — baris detail yang dibuang dari form
+      // tidak ikut terhapus. Subquery NOT IN tidak punya masalah itu.
       const deletedData = await trx(this.tableName)
-        .leftJoin(
-          `${tempTableName}`,
-          `${this.tableName}.id`,
-          `${tempTableName}.id`,
-        )
-        .whereNull(`${tempTableName}.id`)
         .where(`${this.tableName}.estimasibiaya_id`, id)
+        .whereNotIn(
+          `${this.tableName}.id`,
+          trx(tempTableName).select('id').whereNotNull('id'),
+        )
         .del();
 
       if (insertedDataQuery.length > 0) {
@@ -308,11 +310,15 @@ export class EstimasiBiayaDetailBiayaService {
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (field === 'biayaemkl_text') {
-              qb.orWhere(`u.biayaemkl_nama`, 'ilike', `%${sanitized}%`);
+              qb.orWhere(
+                `u.biayaemkl_nama`,
+                'ilike',
+                `%${escapeLike(sanitized)}%`,
+              );
             } else if (field === 'link_text') {
-              qb.orWhere(`u.link_nama`, 'ilike', `%${sanitized}%`);
+              qb.orWhere(`u.link_nama`, 'ilike', `%${escapeLike(sanitized)}%`);
             } else {
-              qb.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+              qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
             }
           });
         });
@@ -326,12 +332,20 @@ export class EstimasiBiayaDetailBiayaService {
               query.andWhere(
                 `u.biayaemkl_nama`,
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'link_text') {
-              query.andWhere(`u.link_nama`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.link_nama`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

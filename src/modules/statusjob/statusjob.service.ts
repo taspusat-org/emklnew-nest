@@ -22,6 +22,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { CreateStatusjobDto } from './dto/create-statusjob.dto';
 import { GroupStatusjobDto } from './dto/group-statusjob.dto';
@@ -332,7 +333,7 @@ export class StatusjobService {
     const term = String(search ?? '').trim();
     if (term) {
       qb.andWhereRaw("to_char(u.tglstatus, 'DD-MM-YYYY') ilike ?", [
-        `%${term}%`,
+        `%${escapeLike(term)}%`,
       ]);
     }
 
@@ -341,7 +342,7 @@ export class StatusjobService {
       if (raw === null || raw === undefined || raw === '') return;
       qb.andWhereRaw("to_char(u.??, 'DD-MM-YYYY') ilike ?", [
         key,
-        `%${String(raw).trim()}%`,
+        `%${escapeLike(String(raw).trim())}%`,
       ]);
     });
   }
@@ -383,9 +384,12 @@ export class StatusjobService {
   ): void {
     const where = mode === 'and' ? 'andWhereRaw' : 'orWhereRaw';
     if (this.DETAIL_DATE_COLUMNS.includes(key)) {
-      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [key, `%${value}%`]);
+      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [
+        key,
+        `%${escapeLike(value)}%`,
+      ]);
     } else {
-      qb[where]('u.?? ilike ?', [key, `%${value}%`]);
+      qb[where]('u.?? ilike ?', [key, `%${escapeLike(value)}%`]);
     }
   }
 

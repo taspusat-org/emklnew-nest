@@ -52,6 +52,7 @@ export class RoleController {
       return result;
     } catch (error) {
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error(`Error creating parameter: ${error.message}`);
     }
   }
@@ -172,6 +173,7 @@ export class RoleController {
       console.error('Error fetching data by id:', error);
 
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to fetch data by id');
     }
   }
@@ -198,6 +200,7 @@ export class RoleController {
     } catch (error) {
       await trx.rollback();
       console.error('Error updating parameter in controller:', error);
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to update parameter');
     }
   }

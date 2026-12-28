@@ -125,6 +125,7 @@ export class PengeluaranemklheaderController {
     } catch (error) {
       await trx.rollback();
       console.error('Error updating menu in controller:', error);
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to update menu');
     }
   }
@@ -147,6 +148,7 @@ export class PengeluaranemklheaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error deleting pengembalianjurnalumumheader:', error);
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error deleting pengembalianjurnalumumheader: ${error.message}`,
       );
@@ -215,6 +217,7 @@ export class PengeluaranemklheaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }

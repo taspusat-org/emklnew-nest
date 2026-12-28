@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isRecordExistCI } from 'src/utils/utils.service';
+import { isRecordExistCI, isRecordExist } from 'src/utils/utils.service';
 export const CreateDaftarblSchema = z.object({
   nama: z
     .string()
@@ -19,7 +19,17 @@ export const CreateDaftarblSchema = z.object({
 
   // statusaktif menyimpan id parameter (varchar UUID), bukan angka. Jangan
   // z.number() — frontend mengirim id string sehingga z.number() menolaknya.
-  statusaktif: z.string().min(1, { message: 'Status Aktif is required' }),
+  // Constraint FK ke tabel parameter sudah di-drop (lihat
+  // sql/drop-fk-modul-uji.sql), jadi id status aktif yang tidak ada TIDAK lagi
+  // ditolak database. Pengecekannya pindah ke sini supaya tetap 400 dengan
+  // pesan di field-nya, bukan tersimpan diam-diam.
+  statusaktif: z
+    .string()
+    .trim()
+    .min(1, { message: 'Status Aktif is required' })
+    .refine(async (v) => await isRecordExist('id', v, 'parameter'), {
+      message: 'Status Aktif tidak valid',
+    }),
   text: z.string().nullable().optional(),
 
   info: z.string().nullable().optional(),

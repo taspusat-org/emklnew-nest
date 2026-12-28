@@ -14,6 +14,7 @@ import {
   getFetchedPages,
   uuidV7,
   tandatanya,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -265,10 +266,14 @@ export class KasgantungheaderService {
           if (this.dateFields.includes(field)) {
             query.orWhereRaw("TO_CHAR(??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               this.columnRef(field),
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else {
-            query.orWhere(this.columnRef(field), 'ilike', `%${sanitized}%`);
+            query.orWhere(
+              this.columnRef(field),
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           }
         });
       });
@@ -284,10 +289,14 @@ export class KasgantungheaderService {
       if (this.dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           this.columnRef(key),
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
-        qb.andWhere(this.columnRef(key), 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(
+          this.columnRef(key),
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       }
     });
   }

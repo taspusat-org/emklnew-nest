@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { ShippingInstructionDetailService } from './shipping-instruction-detail.service';
 import { CreateShippingInstructionDetailDto } from './dto/create-shipping-instruction-detail.dto';
@@ -73,6 +74,7 @@ export class ShippingInstructionDetailController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch shipping instruction detail in controller',
       );

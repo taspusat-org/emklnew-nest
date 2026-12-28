@@ -3,6 +3,7 @@ import * as path from 'path';
 import * as glob from 'glob';
 import { dbMssql } from 'src/common/utils/db';
 import { CreateAcosDto } from './dto/create-aco.dto';
+import { uuidV7Many } from 'src/utils/utils.service';
 
 export class AcosModel {
   static async syncAcos(username: string) {
@@ -132,18 +133,20 @@ export class AcosModel {
     );
 
     try {
-      // Generate OR conditions for each class-method pair
-      const conditions = uniqueAcosEntries
-        .map(
-          (entry) =>
-            `([class] = '${entry.class}' AND [method] = '${entry.method}')`,
-        )
-        .join(' OR ');
-
-      // Query existing entries in the 'acos' table
+      // Pasangan class-method yang sudah ada. Dulu dirakit sebagai SQL mentah
+      // dengan kurung siku ala MSSQL (`[class] = '...'`) — Postgres menolaknya
+      // (42601), jadi SELURUH sync ACO selalu gagal diam-diam ("Failed to sync
+      // ACOS data") dan modul baru tidak pernah terdaftar. Pakai builder knex:
+      // portabel sekaligus bebas masalah kutip pada nilai.
       const existingEntries = await dbMssql('acos')
         .select('class', 'method')
-        .whereRaw(conditions);
+        .where((qb) => {
+          uniqueAcosEntries.forEach((entry) => {
+            qb.orWhere((q) =>
+              q.where('class', entry.class).andWhere('method', entry.method),
+            );
+          });
+        });
 
       // Create a set of existing class-method pairs for fast lookup
       const existingSet = new Set(
@@ -157,7 +160,13 @@ export class AcosModel {
 
       // Insert new entries if there are any
       if (newEntries.length > 0) {
-        const result = await dbMssql('acos').insert(newEntries).returning('*');
+        // `acos.id` tidak punya DEFAULT di Postgres (dulu identity di MSSQL),
+        // jadi insert tanpa id selalu ditolak 23502. Pakai generator id yang
+        // sama dengan modul lain: <kode cabang>-<uuid v7>.
+        const ids = await uuidV7Many(dbMssql, newEntries.length);
+        const result = await dbMssql('acos')
+          .insert(newEntries.map((entry, i) => ({ ...entry, id: ids[i] })))
+          .returning('*');
 
         // Log summary of the sync process
         const controllerCount = newEntries.filter((e) =>

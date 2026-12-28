@@ -8,6 +8,7 @@ import {
   Delete,
   InternalServerErrorException,
   Query,
+  HttpException,
 } from '@nestjs/common';
 import { BiayaMuatanDetailService } from './biaya-muatan-detail.service';
 import { CreateBiayaMuatanDetailDto } from './dto/create-biaya-muatan-detail.dto';
@@ -75,6 +76,7 @@ export class BiayaMuatanDetailController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch biaya muatan detail in controller',
       );
@@ -91,9 +93,6 @@ export class BiayaMuatanDetailController {
     @Param('id') id: string,
     @Body() updateBiayaMuatanDetailDto: UpdateBiayaMuatanDetailDto,
   ) {
-    return this.biayaMuatanDetailService.update(
-      id,
-      updateBiayaMuatanDetailDto,
-    );
+    return this.biayaMuatanDetailService.update(id, updateBiayaMuatanDetailDto);
   }
 }

@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { CreateBlDetailDto } from './dto/create-bl-detail.dto';
 import { UpdateBlDetailDto } from './dto/update-bl-detail.dto';
-import { withUuidV7, UtilsService } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { BlDetailRincianService } from '../bl-detail-rincian/bl-detail-rincian.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -20,7 +20,7 @@ export class BlDetailService {
     private readonly utilsService: UtilsService,
     private readonly logTrailService: LogtrailService,
     private readonly blDetailRincianService: BlDetailRincianService,
-  ) { }
+  ) {}
 
   async create(details: any, id: any = 0, trx: any = null) {
     try {
@@ -199,14 +199,16 @@ export class BlDetailService {
 
       const finalData = logData.concat(pushToLogWithAction);
 
+      // DELETE baris yang sudah dibuang dari isian. BUKAN leftJoin+whereNull:
+      // di Postgres knex menerjemahkan join-nya jadi USING, sehingga syaratnya
+      // menjadi `t.id = tmp.id AND tmp.id IS NULL` — tidak pernah benar, jadi
+      // tidak ada baris yang terhapus (warisan bentuk SQL Server).
       const deletedData = await trx(this.tableName)
-        .leftJoin(
-          `${tempTableName}`,
-          `${this.tableName}.id`,
-          `${tempTableName}.id`,
-        )
-        .whereNull(`${tempTableName}.id`)
         .where(`${this.tableName}.bl_id`, id)
+        .whereNotIn(
+          `${this.tableName}.id`,
+          trx(tempTableName).select('id').whereNotNull('id'),
+        )
         .del();
 
       // Insert new records
@@ -239,7 +241,6 @@ export class BlDetailService {
           );
         }
       }
-      console.log('insertedData', insertedData, 'updatedData', updatedData);
 
       await this.logTrailService.create(
         {
@@ -319,7 +320,11 @@ export class BlDetailService {
       const sanitized = String(search).trim();
       qb.where((inner: any) => {
         searchFields.forEach((field) => {
-          inner.orWhere(this.columnFor(field), 'ilike', `%${sanitized}%`);
+          inner.orWhere(
+            this.columnFor(field),
+            'ilike',
+            `%${escapeLike(sanitized)}%`,
+          );
         });
       });
     }
@@ -334,7 +339,11 @@ export class BlDetailService {
       if (key === 'statuspisahbl_text') {
         qb.andWhere('p.statuspisahbl', '=', sanitizedValue);
       } else {
-        qb.andWhere(this.columnFor(key), 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(
+          this.columnFor(key),
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       }
     });
   }

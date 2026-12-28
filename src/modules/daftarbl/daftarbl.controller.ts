@@ -90,6 +90,7 @@ export class DaftarblController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@DAFTARBL
   @UsePipes(new ZodValidationPipe(FindAllSchema))
@@ -126,17 +127,14 @@ export class DaftarblController {
   //@DAFTARBL
   async update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateDaftarblSchema))
+    @Body(
+      new ZodValidationPipe(UpdateDaftarblSchema),
+      KeyboardOnlyValidationPipe,
+    )
     data: UpdateDaftarblDto,
     @Req() req,
   ) {
-    console.log(
-      `${new Date().toISOString()} [ctrl id=${id}] before dbMssql.transaction()`,
-    );
     const trx = await dbMssql.transaction();
-    console.log(
-      `${new Date().toISOString()} [ctrl id=${id}] after  dbMssql.transaction()`,
-    );
     try {
       data.modifiedby = req.user?.user?.username || 'unknown';
 

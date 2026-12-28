@@ -21,6 +21,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 
 type SortDirection = 'asc' | 'desc';
@@ -97,7 +98,7 @@ export class AkuntansiService {
   ): void {
     const keyword = String(search ?? '').trim();
     if (keyword) {
-      const like = `%${keyword}%`;
+      const like = `%${escapeLike(keyword)}%`;
       qb.where((query) => {
         AkuntansiService.TEXT_COLUMNS.forEach((col) => {
           query.orWhere(`ak.${col}`, 'ilike', like);
@@ -117,7 +118,7 @@ export class AkuntansiService {
         return;
       }
       const value = String(rawValue);
-      const like = `%${value}%`;
+      const like = `%${escapeLike(value)}%`;
 
       if (AkuntansiService.TEXT_COLUMNS.includes(key)) {
         qb.andWhere(`ak.${key}`, 'ilike', like);

@@ -14,6 +14,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -56,10 +57,14 @@ export class AlatbayarService {
             // callback grup dievaluasi tidak ikut ter-compile (hilang diam-diam)
             query.orWhereRaw(
               "to_char(ab.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
-            query.orWhere(`ab.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `ab.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -74,11 +79,11 @@ export class AlatbayarService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("to_char(ab.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
         // ✅ prefix ab. agar konsisten dengan alias view
-        qb.andWhere(`ab.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`ab.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -176,7 +181,7 @@ export class AlatbayarService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -432,7 +437,7 @@ export class AlatbayarService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },

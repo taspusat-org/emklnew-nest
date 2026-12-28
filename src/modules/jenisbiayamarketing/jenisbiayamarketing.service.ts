@@ -7,7 +7,7 @@ import {
 import { CreateJenisbiayamarketingDto } from './dto/create-jenisbiayamarketing.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { GlobalService } from '../global/global.service';
 import { LocksService } from '../locks/locks.service';
@@ -161,17 +161,21 @@ export class JenisbiayamarketingService {
         (k) => !excludeSearchKeys.includes(k),
       );
       if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]');
+        const sanitizedValue = String(search);
 
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (['created_at', 'updated_at'].includes(field)) {
               qb.orWhereRaw("TO_CHAR(jbm.??, 'DD-MM-YYYY HH24:MI:SS') like ?", [
                 field,
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               ]);
             } else {
-              qb.orWhere(`jbm.${field}`, 'like', `%${sanitizedValue}%`);
+              qb.orWhere(
+                `jbm.${field}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           });
         });
@@ -179,17 +183,21 @@ export class JenisbiayamarketingService {
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
               query.andWhereRaw(
                 "TO_CHAR(jbm.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
-                [key, `%${sanitizedValue}%`],
+                [key, `%${escapeLike(sanitizedValue)}%`],
               );
             } else if (key === 'statusaktif_text') {
               query.andWhere(`statusaktif.text`, '=', sanitizedValue);
             } else {
-              query.andWhere(`jbm.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `jbm.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

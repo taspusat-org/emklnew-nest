@@ -9,6 +9,7 @@ import {
   InternalServerErrorException,
   Query,
   UsePipes,
+  HttpException,
 } from '@nestjs/common';
 import { PengeluarandetailService } from './pengeluarandetail.service';
 import { CreatePengeluarandetailDto } from './dto/create-pengeluarandetail.dto';
@@ -88,10 +89,7 @@ export class PengeluarandetailController {
     @Param('id') id: string,
     @Body() updatePengeluarandetailDto: UpdatePengeluarandetailDto,
   ) {
-    return this.pengeluarandetailService.update(
-      id,
-      updatePengeluarandetailDto,
-    );
+    return this.pengeluarandetailService.update(id, updatePengeluarandetailDto);
   }
 
   @Delete(':id')

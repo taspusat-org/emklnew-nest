@@ -3,6 +3,7 @@ import {
   Get,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { PengeluaranemklgantungdetailService } from './pengeluaranemklgantungdetail.service';
 import { FindAllDto, FindAllParams } from 'src/common/interfaces/all.interface';
@@ -44,6 +45,7 @@ export class PengeluaranemklgantungdetailController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch pengeluaran emkl gantung detail in controller',
       );

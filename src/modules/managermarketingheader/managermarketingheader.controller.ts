@@ -181,6 +181,7 @@ export class ManagermarketingheaderController {
     } catch (error) {
       trx.rollback();
       console.error('Error deleting manager marketing header:', error);
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error deleting manager marketing header: ${error.message}`,
       );

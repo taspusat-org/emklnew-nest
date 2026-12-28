@@ -19,6 +19,22 @@ const mimeToSharpFormat: { [key: string]: keyof FormatEnum } = {
   'image/png': 'png',
   'image/webp': 'webp',
 };
+/**
+ * Escape wildcard LIKE/ILIKE: tanpa ini filter '%' memulangkan SELURUH tabel
+ * dan '_' memulangkan semua baris berisi minimal satu karakter, padahal user
+ * mengetiknya sebagai teks biasa.
+ *
+ * Escape-nya backslash (default ILIKE PostgreSQL) dan nilainya dikirim knex
+ * sebagai bind parameter, jadi tidak perlu klausa ESCAPE eksplisit.
+ *
+ * Catatan: `[` BUKAN metakarakter LIKE di PostgreSQL. Pola lama
+ * `.replace(/\[/g, '[[]')` adalah sisa MSSQL dan justru MERUSAK pencarian
+ * yang mengandung '[' — jangan dipakai lagi.
+ */
+export function escapeLike(value: unknown): string {
+  return String(value ?? '').replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
 @Injectable()
 export class UtilsService {
   async createTempTable(
@@ -592,7 +608,13 @@ export class UtilsService {
     return false;
   }
 
-  async lockAndDestroy(identifier: any, table: string, field: any = 'id', trx) {
+  async lockAndDestroy(
+    identifier: any,
+    table: string,
+    field: any = 'id',
+    trx?: any,
+    opsi: { bolehTidakAda?: boolean } = {},
+  ) {
     try {
       // Cek dulu apakah data ada
       const record = await trx(table)
@@ -600,8 +622,16 @@ export class UtilsService {
 
         .first();
 
-      // Jika data tidak ada, tidak perlu return error, cukup keluar dari fungsi
       if (!record) {
+        // Hapus lewat primary key: baris yang tidak ada berarti datanya memang
+        // tidak ada, jadi WAJIB 404 — bukan 200 "Data deleted successfully"
+        // seperti sebelumnya. Hapus lewat kolom relasi (<induk>_id, nobukti)
+        // tetap boleh nihil, karena header tanpa detail itu sah.
+        // `bolehTidakAda` untuk pengecualian: menghapus baris detail per id
+        // yang daftarnya datang dari form.
+        if (field === 'id' && !opsi.bolehTidakAda) {
+          throw new NotFoundException(`DATA TIDAK DITEMUKAN DI '${table}'.`);
+        }
         return true;
       }
 

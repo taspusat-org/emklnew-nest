@@ -7,7 +7,15 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, UtilsService, formatDateToSQL, uuidV7, getFetchedPages, calculateItemIndex } from 'src/utils/utils.service';
+import {
+  escapeLike,
+  withUuidV7,
+  UtilsService,
+  formatDateToSQL,
+  uuidV7,
+  getFetchedPages,
+  calculateItemIndex,
+} from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import {
@@ -45,7 +53,7 @@ export class HariliburService {
     const searchFields = Object.keys(filters || {}).filter(
       (k) => !excludeSearchKeys.includes(k),
     );
-    const dateFields = ['tgl','created_at', 'updated_at'];
+    const dateFields = ['tgl', 'created_at', 'updated_at'];
 
     if (search && searchFields.length > 0) {
       const sanitizedValue = String(search).trim();
@@ -54,12 +62,12 @@ export class HariliburService {
           if (dateFields.includes(field)) {
             query.orWhereRaw(
               "TO_CHAR(vhl.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
             query.orWhereRaw(`CAST(vhl.?? AS TEXT) ILIKE ?`, [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           }
         });
@@ -74,12 +82,12 @@ export class HariliburService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(vhl.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`vhl.${key}`, '=', sanitizedValue);
       } else {
-        qb.andWhere(`vhl.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`vhl.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -90,7 +98,7 @@ export class HariliburService {
       tgl: formatDateToSQL(dto.tgl),
       keterangan: dto.keterangan ? dto.keterangan.toUpperCase() : null, // Wajib isi
       statusaktif: dto.statusaktif,
-      cabang_id: dto.cabang_id ? dto.cabang_id: null,
+      cabang_id: dto.cabang_id ? dto.cabang_id : null,
       info: dto.info ? dto.info.toUpperCase() : null,
       modifiedby: dto.modifiedby,
       created_at: dto.created_at || this.utilsService.getTime(),
@@ -176,7 +184,7 @@ export class HariliburService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -395,7 +403,7 @@ export class HariliburService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -553,16 +561,8 @@ export class HariliburService {
       'LAPORAN HARI LIBUR',
       'Data Export',
     ],
-    headers: [
-      'NO.',
-      'TANGGAL',
-      'CABANG',
-      'KETERANGAN',
-      'STATUS AKTIF',
-    ],
-    columnWidths: [
-      5, 20, 10, 50, 15
-    ],
+    headers: ['NO.', 'TANGGAL', 'CABANG', 'KETERANGAN', 'STATUS AKTIF'],
+    columnWidths: [5, 20, 10, 50, 15],
     columnFormats: [
       null, // NO. — default sudah rata kanan
       { align: 'center' as const }, // TGL

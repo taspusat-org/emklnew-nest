@@ -2,10 +2,11 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  HttpException,
 } from '@nestjs/common';
 import { CreateMarketingdetailDto } from './dto/create-marketingdetail.dto';
 import { UpdateMarketingdetailDto } from './dto/update-marketingdetail.dto';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LocksService } from '../locks/locks.service';
@@ -169,6 +170,9 @@ export class MarketingdetailService {
 
       return updatedData || insertedData;
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error inserted marketing detail in service: ${error.message}`,
       );
@@ -208,10 +212,22 @@ export class MarketingdetailService {
         const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('p.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.nominalawal', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.nominalakhir', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('u.persentase', 'ilike', `%${sanitizedValue}%`);
+            .orWhere('p.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere(
+              'u.nominalawal',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere(
+              'u.nominalakhir',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere(
+              'u.persentase',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
         });
       }
 
@@ -222,9 +238,17 @@ export class MarketingdetailService {
             if (key === 'statusaktif_nama') {
               query.andWhere(`q.id`, '=', sanitizedValue);
             } else if (key === 'marketing_nama') {
-              query.andWhere('p.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -263,6 +287,9 @@ export class MarketingdetailService {
         data: result,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error to findAll Marketing Detail', error);
       throw new Error(error);
     }
@@ -290,6 +317,9 @@ export class MarketingdetailService {
         //   return validasi;
       }
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error(
         'Error check validasi edit marketing detail di function checkValidasi:',
         error,

@@ -1,7 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { HttpException, Injectable, Logger } from '@nestjs/common';
 import { CreateMarketingmanagerDto } from './dto/create-marketingmanager.dto';
 import { UpdateMarketingmanagerDto } from './dto/update-marketingmanager.dto';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
@@ -153,6 +153,9 @@ export class MarketingmanagerService {
 
       return updatedData || insertedData;
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error inserted marketing manager in service: ${error.message}`,
       );
@@ -200,12 +203,16 @@ export class MarketingmanagerService {
         const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('p.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('q.nama', 'ilike', `%${sanitizedValue}%`)
+            .orWhere('p.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('q.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
             .orWhereRaw("TO_CHAR(u.tglapproval, 'DD-MM-YYYY') ILIKE ?", [
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ])
-            .orWhere('u.userapproval', 'ilike', `%${sanitizedValue}%`);
+            .orWhere(
+              'u.userapproval',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
         });
       }
 
@@ -218,15 +225,28 @@ export class MarketingmanagerService {
             } else if (key === 'statusapproval_nama') {
               query.andWhere(`statusapproval.id`, '=', sanitizedValue);
             } else if (key === 'marketing_nama') {
-              query.andWhere('p.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'managermarketing_nama') {
-              query.andWhere('q.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'q.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'tglapproval') {
-              query.andWhereRaw("TO_CHAR(u.tglapproval, 'DD-MM-YYYY') ILIKE ?", [
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.tglapproval, 'DD-MM-YYYY') ILIKE ?",
+                [`%${escapeLike(sanitizedValue)}%`],
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -238,12 +258,14 @@ export class MarketingmanagerService {
         } else if (sort?.sortBy === 'managermarketing') {
           query.orderBy('q.nama', sort.sortDirection);
         } else if (sort?.sortBy === 'statusapproval') {
-          const memoExpr = '(CASE WHEN statusapproval.memo IS JSON THEN statusapproval.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statusapproval.memo IS JSON THEN statusapproval.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
         } else if (sort?.sortBy === 'statusaktif') {
-          const memoExpr = '(CASE WHEN statusaktif.memo IS JSON THEN statusaktif.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statusaktif.memo IS JSON THEN statusaktif.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
@@ -272,6 +294,9 @@ export class MarketingmanagerService {
         data: result,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error to findAll Marketing Manager', error);
       throw new Error(error);
     }

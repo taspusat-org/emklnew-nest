@@ -9,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Column, Workbook } from 'exceljs';
 import { LocksService } from '../locks/locks.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { GlobalService } from '../global/global.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -170,8 +170,12 @@ export class PengeluaranEmklService {
           'u.format',
           'u.statusaktif',
           'u.modifiedby',
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'coadebet.keterangancoa as coadebet_nama',
           'coakredit.keterangancoa as coakredit_nama',
           'coabankdebet.keterangancoa as coabankdebet_nama',
@@ -238,95 +242,109 @@ export class PengeluaranEmklService {
         .leftJoin('parameter as q', 'u.statusaktif', 'q.id');
 
       if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]');
+        const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('u.nama', 'like', `%${sanitizedValue}%`)
-            .orWhere('u.keterangan', 'like', `%${sanitizedValue}%`)
-            .orWhere('coadebet.keterangancoa', 'like', `%${sanitizedValue}%`)
-            .orWhere('coakredit.keterangancoa', 'like', `%${sanitizedValue}%`)
+            .orWhere('u.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.keterangan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere(
+              'coadebet.keterangancoa',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere(
+              'coakredit.keterangancoa',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
             .orWhere(
               'coabankdebet.keterangancoa',
-              'like',
-              `%${sanitizedValue}%`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
             )
             .orWhere(
               'coabankkredit.keterangancoa',
-              'like',
-              `%${sanitizedValue}%`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
             )
             .orWhere(
               'coahutangdebet.keterangancoa',
-              'like',
-              `%${sanitizedValue}%`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
             )
             .orWhere(
               'coahutangkredit.keterangancoa',
-              'like',
-              `%${sanitizedValue}%`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
             )
-            .orWhere('coaproses.keterangancoa', 'like', `%${sanitizedValue}%`)
-            .orWhere('p.text', 'like', `%${sanitizedValue}%`)
-            .orWhere('u.modifiedby', 'like', `%${sanitizedValue}%`)
-            .orWhereRaw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-              `%${sanitizedValue}%`,
-            ])
-            .orWhereRaw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-              `%${sanitizedValue}%`,
-            ]);
+            .orWhere(
+              'coaproses.keterangancoa',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            )
+            .orWhere('p.text', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('u.modifiedby', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhereRaw(
+              "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+              [`%${escapeLike(sanitizedValue)}%`],
+            )
+            .orWhereRaw(
+              "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+              [`%${escapeLike(sanitizedValue)}%`],
+            );
         });
       }
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else if (key === 'coadebet_text') {
               query.andWhere(
                 'coadebet.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coakredit_text') {
               query.andWhere(
                 'coakredit.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coabankdebet_text') {
               query.andWhere(
                 'coabankdebet.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coabankkredit_text') {
               query.andWhere(
                 'coabankkredit.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coahutangdebet_text') {
               query.andWhere(
                 'coahutangdebet.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coahutangkredit_text') {
               query.andWhere(
                 'coahutangkredit.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'coaproses_text') {
               query.andWhere(
                 'coaproses.keterangancoa',
-                'like',
-                `%${sanitizedValue}%`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
               );
             } else if (key === 'nilaiprosespenerimaan_text') {
               query.andWhere('nilaiprosespenerimaan.id', '=', sanitizedValue);
@@ -337,11 +355,19 @@ export class PengeluaranEmklService {
             } else if (key === 'statuspenarikan_text') {
               query.andWhere('statuspenarikan.id', '=', sanitizedValue);
             } else if (key === 'format_text') {
-              query.andWhere('p.text', 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                'p.text',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (key === 'statusaktif_text') {
               query.andWhere(`q.id`, '=', sanitizedValue);
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -382,12 +408,14 @@ export class PengeluaranEmklService {
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
         } else if (sort?.sortBy === 'nilaiproseshutang') {
-          const memoExpr = '(CASE WHEN nilaiproseshutang.memo IS JSON THEN nilaiproseshutang.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN nilaiproseshutang.memo IS JSON THEN nilaiproseshutang.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );
         } else if (sort?.sortBy === 'statuspenarikan') {
-          const memoExpr = '(CASE WHEN statuspenarikan.memo IS JSON THEN statuspenarikan.memo::jsonb END)';
+          const memoExpr =
+            '(CASE WHEN statuspenarikan.memo IS JSON THEN statuspenarikan.memo::jsonb END)';
           query.orderByRaw(
             `JSON_VALUE(${memoExpr}, '$.MEMO') ${sort.sortDirection}`,
           );

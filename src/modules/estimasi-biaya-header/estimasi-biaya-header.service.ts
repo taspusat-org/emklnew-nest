@@ -10,6 +10,7 @@ import {
   withUuidV7,
   formatDateToSQL,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import {
@@ -17,6 +18,7 @@ import {
   Injectable,
   InternalServerErrorException,
   HttpException,
+  NotFoundException,
 } from '@nestjs/common';
 import { EstimasiBiayaDetailBiayaService } from '../estimasi-biaya-detail-biaya/estimasi-biaya-detail-biaya.service';
 import { EstimasiBiayaDetailInvoiceService } from '../estimasi-biaya-detail-invoice/estimasi-biaya-detail-invoice.service';
@@ -319,25 +321,28 @@ export class EstimasiBiayaHeaderService {
     );
 
     if (search) {
-      const sanitized = String(search).trim();
+      const sanitized = escapeLike(String(search).trim());
       qb.where((query: any) => {
         searchFields.forEach((field) => {
           const alias = this.SEARCH_ALIAS[field];
           if (alias) {
-            query.orWhere(alias, 'ilike', `%${sanitized}%`);
+            query.orWhere(alias, 'ilike', `%${escapeLike(sanitized)}%`);
           } else if (field === 'tglbukti') {
             query.orWhereRaw(`TO_CHAR(u.${field}, 'DD-MM-YYYY') LIKE ?`, [
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else if (field === 'created_at' || field === 'updated_at') {
             query.orWhereRaw(
               `TO_CHAR(u.${field}, 'DD-MM-YYYY HH24:MI:SS') LIKE ?`,
-              [`%${sanitized}%`],
+              [`%${escapeLike(sanitized)}%`],
             );
           } else {
             // Kolom non-teks (u.nominal = numeric) menolak ilike dan
             // menggagalkan SELURUH pencarian, bukan cuma kolom itu.
-            query.orWhereRaw('u.??::text ilike ?', [field, `%${sanitized}%`]);
+            query.orWhereRaw('u.??::text ilike ?', [
+              field,
+              `%${escapeLike(sanitized)}%`,
+            ]);
           }
         });
       });
@@ -347,25 +352,29 @@ export class EstimasiBiayaHeaderService {
       if (key === 'tglDari' || key === 'tglSampai') return;
       if (!value) return;
 
-      const sanitizedValue = String(value);
+      const nilaiMentah = String(value);
+      const sanitizedValue = escapeLike(nilaiMentah);
       const alias = this.SEARCH_ALIAS[key];
 
       if (key === 'created_at' || key === 'updated_at') {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'tglbukti') {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY') LIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'statusppn_text') {
-        qb.andWhere('u.statusppn', '=', sanitizedValue);
+        qb.andWhere('u.statusppn', '=', nilaiMentah);
       } else if (alias) {
-        qb.andWhere(alias, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(alias, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       } else {
-        qb.andWhereRaw('u.??::text ilike ?', [key, `%${sanitizedValue}%`]);
+        qb.andWhereRaw('u.??::text ilike ?', [
+          key,
+          `%${escapeLike(sanitizedValue)}%`,
+        ]);
       }
     });
   }
@@ -407,7 +416,7 @@ export class EstimasiBiayaHeaderService {
       .modify((qb: any) => this.applyDateRange(qb, filters))
       .modify((qb: any) => this.applyFilters(qb, filters, search))
       .first();
-  if (!existingData || existingData.posval === null) return 1;
+    if (!existingData || existingData.posval === null) return 1;
 
     const resultposition = await trx(`${this.viewName} as u`)
       .count('* as posisi')
@@ -784,6 +793,13 @@ export class EstimasiBiayaHeaderService {
 
   async delete(id: string, trx: any, modifiedby: any) {
     try {
+      // `lockAndDestroy` memulangkan `true` kalau barisnya tidak ada, bukan
+      // error — tanpa cek ini DELETE id asing dijawab 200 "berhasil".
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException('DATA ESTIMASI BIAYA TIDAK DITEMUKAN.');
+      }
+
       const checkDataDetailBiaya = await trx(this.detailBiayaTableName)
         .select('id')
         .where('estimasibiaya_id', id);

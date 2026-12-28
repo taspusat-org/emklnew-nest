@@ -14,6 +14,7 @@ import {
   formatDateToSQL,
   tandatanya,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { GlobalService } from '../global/global.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -784,55 +785,103 @@ export class BookingOrderanMuatanService {
     }
 
     if (search) {
-      const sanitizedValue = String(search).replace(/\[/g, '[[]');
+      const sanitizedValue = String(search);
       query.where((builder) => {
         builder
-          .orWhere('u.nobukti', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.keterangan', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.nopolisi', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.nosp', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.nocontainer', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.noseal', 'like', `%${sanitizedValue}%`)
+          .orWhere('u.nobukti', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+          .orWhere('u.keterangan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+          .orWhere('u.nopolisi', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+          .orWhere('u.nosp', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+          .orWhere('u.nocontainer', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+          .orWhere('u.noseal', 'ilike', `%${escapeLike(sanitizedValue)}%`)
           // nominalstuffing bertipe numeric; `LIKE` langsung ditolak
           // Postgres (operator does not exist: numeric ~~ unknown) dan
           // menggagalkan SELURUH pencarian di modul ini. Pola `??::text like ?`
           // sama dengan yang dipakai panjarmuatandetail & pengeluarandetail.
           .orWhereRaw('u.??::text like ?', [
             'nominalstuffing',
-            `%${sanitizedValue}%`,
+            `%${escapeLike(sanitizedValue)}%`,
           ])
-          .orWhere('u.asalmuatan', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.comodity', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.gandengan', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.modifiedby', 'like', `%${sanitizedValue}%`)
+          .orWhere('u.asalmuatan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+          .orWhere('u.comodity', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+          .orWhere('u.gandengan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+          .orWhere('u.modifiedby', 'ilike', `%${escapeLike(sanitizedValue)}%`)
           .orWhereRaw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-            `%${sanitizedValue}%`,
+            `%${escapeLike(sanitizedValue)}%`,
           ])
           .orWhereRaw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-            `%${sanitizedValue}%`,
+            `%${escapeLike(sanitizedValue)}%`,
           ])
           .orWhereRaw("TO_CHAR(u.header_tglbukti, 'DD-MM-YYYY') LIKE ?", [
-            `%${sanitizedValue}%`,
+            `%${escapeLike(sanitizedValue)}%`,
           ])
-          .orWhere('u.orderan_nobukti', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.container_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.shipper_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.tujuankapal_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.marketing_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.schedule_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.pelayarancontainer_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.jenismuatan_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.sandarkapal_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.lokasistuffing_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.emkllain_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.daftarbl_nama', 'like', `%${sanitizedValue}%`)
-          .orWhere('u.marketing_nama', 'like', `%${sanitizedValue}%`);
+          .orWhere(
+            'u.orderan_nobukti',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.container_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere('u.shipper_nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+          .orWhere(
+            'u.tujuankapal_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.marketing_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.schedule_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.pelayarancontainer_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.jenismuatan_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.sandarkapal_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.lokasistuffing_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.emkllain_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.daftarbl_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          )
+          .orWhere(
+            'u.marketing_nama',
+            'ilike',
+            `%${escapeLike(sanitizedValue)}%`,
+          );
       });
     }
 
     if (filters) {
       for (const [key, value] of Object.entries(filters)) {
-        const sanitizedValue = String(value).replace(/\[/g, '[[]');
+        const sanitizedValue = String(value);
 
         if (
           key === 'tglDari' ||
@@ -846,7 +895,7 @@ export class BookingOrderanMuatanService {
           if (key === 'created_at' || key === 'updated_at') {
             query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
               key,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (key === 'tglbukti') {
             // Alias `header` tidak pernah ada di query ini (cuma `u` dan
@@ -855,49 +904,93 @@ export class BookingOrderanMuatanService {
             // view sebagai header_tglbukti; `tglbukti` itu cuma alias select.
             query.andWhereRaw(
               "TO_CHAR(u.header_tglbukti, 'DD-MM-YYYY') LIKE ?",
-              [`%${sanitizedValue}%`],
+              [`%${escapeLike(sanitizedValue)}%`],
             );
           } else if (key === 'nominalstuffing') {
             // numeric; `LIKE` langsung ditolak Postgres (operator does not
             // exist: numeric ~~ unknown). Pola sama dengan blok search di atas.
             query.andWhereRaw('u.??::text like ?', [
               key,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (key === 'orderan_nobukti') {
-            query.andWhere('u.orderan_nobukti', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.orderan_nobukti',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'jenisorder_text') {
-            query.andWhere('u.jenisorder_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.jenisorder_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'container_text') {
-            query.andWhere('u.container_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.container_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'shipper_text') {
-            query.andWhere('u.shipper_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.shipper_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'tujuankapal_text') {
-            query.andWhere('u.tujuankapal_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.tujuankapal_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'marketing_text') {
-            query.andWhere('u.marketing_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.marketing_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'schedule_text') {
-            query.andWhere('u.schedule_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.schedule_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'pelayarancontainer_text') {
             query.andWhere(
               'u.pelayarancontainer_nama',
-              'like',
-              `%${sanitizedValue}%`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
             );
           } else if (key === 'jenismuatan_text') {
-            query.andWhere('u.jenismuatan_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.jenismuatan_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'sandarkapal_text') {
-            query.andWhere('u.sandarkapal_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.sandarkapal_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'lokasistuffing_text') {
             query.andWhere(
               'u.lokasistuffing_nama',
-              'like',
-              `%${sanitizedValue}%`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
             );
           } else if (key === 'emkllain_text') {
-            query.andWhere('u.emkllain_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.emkllain_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'daftarbl_text') {
-            query.andWhere('u.daftarbl_nama', 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              'u.daftarbl_nama',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else if (key === 'tradoluar_text') {
             query.andWhere('pivot.tradoluar', '=', sanitizedValue);
           } else if (key === 'pisahbl_text') {
@@ -919,7 +1012,11 @@ export class BookingOrderanMuatanService {
           } else if (key === 'approval_text') {
             query.andWhere('pivot.approval', '=', sanitizedValue);
           } else {
-            query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
+            query.andWhere(
+              `u.${key}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         }
       }

@@ -12,6 +12,7 @@ import {
   Req,
   InternalServerErrorException,
   UseGuards,
+  HttpException,
 } from '@nestjs/common';
 import { RoleaclService } from './roleacl.service';
 import { CreateRoleaclDto } from './dto/create-roleacl.dto';
@@ -70,6 +71,7 @@ export class RoleaclController {
       // Rollback the transaction in case of an error
       await trx.rollback();
       console.error('Error updating role ACL:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to update role ACL');
     }
   }

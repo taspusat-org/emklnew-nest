@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { ShippingInstructionDetailRincianService } from './shipping-instruction-detail-rincian.service';
 import { CreateShippingInstructionDetailRincianDto } from './dto/create-shipping-instruction-detail-rincian.dto';
@@ -73,6 +74,7 @@ export class ShippingInstructionDetailRincianController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch shipping instruction detail rincian in controller',
       );

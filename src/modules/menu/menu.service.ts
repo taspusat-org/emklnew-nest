@@ -12,6 +12,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -93,17 +94,25 @@ export class MenuService {
           if (dateFields.includes(field)) {
             query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (numericFields.includes(field)) {
             query.orWhereRaw('CAST(u.?? AS TEXT) ILIKE ?', [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else if (joinedFields[field]) {
-            query.orWhere(joinedFields[field], 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              joinedFields[field],
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `u.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -117,19 +126,23 @@ export class MenuService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (numericFields.includes(key)) {
         qb.andWhereRaw('CAST(u.?? AS TEXT) ILIKE ?', [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (key === 'text' || key === 'memo') {
         qb.andWhere(`u.statusaktif_${key}`, '=', sanitizedValue);
       } else if (joinedFields[key]) {
-        qb.andWhere(joinedFields[key], 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(
+          joinedFields[key],
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -739,8 +752,12 @@ export class MenuService {
         .orderBy('u.order');
 
       if (search) {
-        const sanitizedValue = String(search).replace(/\[/g, '[[]');
-        query = query.andWhere('u.title', 'ilike', `%${sanitizedValue}%`);
+        const sanitizedValue = String(search);
+        query = query.andWhere(
+          'u.title',
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       }
 
       const menus = await query;

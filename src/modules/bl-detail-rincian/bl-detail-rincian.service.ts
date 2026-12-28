@@ -6,7 +6,7 @@ import {
 import { CreateBlDetailRincianDto } from './dto/create-bl-detail-rincian.dto';
 import { UpdateBlDetailRincianDto } from './dto/update-bl-detail-rincian.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { BlDetailRincianBiayaService } from '../bl-detail-rincian-biaya/bl-detail-rincian-biaya.service';
 
@@ -70,10 +70,7 @@ export class BlDetailRincianService {
         }
 
         // id kosong atau '0' = baris baru; pengirim antar-service memakai '0'.
-        if (
-          rincianWithOutBiaya.id &&
-          String(rincianWithOutBiaya.id) !== '0'
-        ) {
+        if (rincianWithOutBiaya.id && String(rincianWithOutBiaya.id) !== '0') {
           const existingData = await trx(this.tableName)
             .where('id', rincianWithOutBiaya.id)
             .first();
@@ -194,14 +191,16 @@ export class BlDetailRincianService {
 
       const finalData = logData.concat(pushToLogWithAction);
 
+      // DELETE baris yang sudah dibuang dari isian. BUKAN leftJoin+whereNull:
+      // di Postgres knex menerjemahkan join-nya jadi USING, sehingga syaratnya
+      // menjadi `t.id = tmp.id AND tmp.id IS NULL` — tidak pernah benar, jadi
+      // tidak ada baris yang terhapus (warisan bentuk SQL Server).
       const deletedData = await trx(this.tableName)
-        .leftJoin(
-          `${tempTableName}`,
-          `${this.tableName}.id`,
-          `${tempTableName}.id`,
-        )
-        .whereNull(`${tempTableName}.id`)
         .where(`${this.tableName}.bldetail_id`, id)
+        .whereNotIn(
+          `${this.tableName}.id`,
+          trx(tempTableName).select('id').whereNotNull('id'),
+        )
         .del();
 
       if (insertedDataQuery.length > 0) {
@@ -412,11 +411,11 @@ export class BlDetailRincianService {
         query.where((qb) => {
           searchFields.forEach((field) => {
             if (field === 'nocontainer' || field === 'noseal') {
-              qb.orWhere(`q.${field}`, 'ilike', `%${sanitized}%`);
+              qb.orWhere(`q.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
             } else if (pivotFields.includes(field)) {
-              qb.orWhere(`p.${field}`, 'ilike', `%${sanitized}%`);
+              qb.orWhere(`p.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
             } else {
-              qb.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+              qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
             }
           });
         });
@@ -427,11 +426,23 @@ export class BlDetailRincianService {
           const sanitizedValue = String(value);
           if (value) {
             if (key === 'nocontainer' || key === 'noseal') {
-              query.andWhere(`q.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `q.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else if (pivotFields.includes(key)) {
-              query.andWhere(`p.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `p.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

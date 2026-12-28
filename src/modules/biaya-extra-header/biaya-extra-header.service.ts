@@ -22,6 +22,7 @@ import {
   calculateItemIndex,
   getFetchedPages,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { BiayaExtraMuatanDetailService } from '../biaya-extra-muatan-detail/biaya-extra-muatan-detail.service';
@@ -209,10 +210,10 @@ export class BiayaExtraHeaderService {
           if (this.dateFields.includes(field)) {
             query.orWhereRaw(
               `TO_CHAR(u.??, '${this.dateFormat(field)}') ILIKE ?`,
-              [field, `%${sanitized}%`],
+              [field, `%${escapeLike(sanitized)}%`],
             );
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+            query.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           }
         });
       });
@@ -227,10 +228,10 @@ export class BiayaExtraHeaderService {
       if (this.dateFields.includes(key)) {
         qb.andWhereRaw(`TO_CHAR(u.??, '${this.dateFormat(key)}') ILIKE ?`, [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }

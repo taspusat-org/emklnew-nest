@@ -27,6 +27,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { CreatePanjarHeaderDto } from './dto/create-panjarheader.dto';
 import { UpdatePanjarHeaderDto } from './dto/update-panjarheader.dto';
@@ -242,18 +243,21 @@ export class PanjarheaderService {
   ): void {
     const where = mode === 'and' ? 'andWhereRaw' : 'orWhereRaw';
     if (this.DATE_COLUMNS.includes(key)) {
-      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [key, `%${value}%`]);
+      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [
+        key,
+        `%${escapeLike(value)}%`,
+      ]);
     } else if (this.DATETIME_COLUMNS.includes(key)) {
       qb[where]("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
         key,
-        `%${value}%`,
+        `%${escapeLike(value)}%`,
       ]);
     } else if (this.NUMERIC_COLUMNS.includes(key)) {
       const digits = value.replace(/,/g, '');
       if (!digits) return;
-      qb[where]('u.??::text ilike ?', [key, `%${digits}%`]);
+      qb[where]('u.??::text ilike ?', [key, `%${escapeLike(digits)}%`]);
     } else {
-      qb[where]('u.?? ilike ?', [key, `%${value}%`]);
+      qb[where]('u.?? ilike ?', [key, `%${escapeLike(value)}%`]);
     }
   }
 

@@ -7,7 +7,7 @@ import {
 import { CreatePackinglistheaderDto } from './dto/create-packinglistheader.dto';
 import { UpdatePackinglistheaderDto } from './dto/update-packinglistheader.dto';
 import { RedisService } from 'src/common/redis/redis.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { JurnalumumdetailService } from '../jurnalumumdetail/jurnalumumdetail.service';
@@ -235,8 +235,12 @@ export class PackinglistheaderService {
           'k.nama as kapal_nama',
           'u.info', // info (text)
           'u.modifiedby', // modifiedby (varchar(200))
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"), // created_at (datetime)
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"), // updated_at (datetime)
+          trx.raw(
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ), // created_at (datetime)
+          trx.raw(
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ), // updated_at (datetime)
         ])
         .leftJoin('schedulekapal as s', 'u.schedule_id', 's.id')
         .leftJoin('tujuankapal as tk', 's.tujuankapal_id', 'tk.id')
@@ -265,18 +269,18 @@ export class PackinglistheaderService {
         (k) => !excludeSearchKeys.includes(k),
       );
       if (search) {
-        const sanitized = String(search).replace(/\[/g, '[[]').trim();
+        const sanitized = String(search).trim();
 
         query.where((qb) => {
           searchFields.forEach((field) => {
-            qb.orWhere(`u.${field}`, 'like', `%${sanitized}%`);
+            qb.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           });
         });
       }
 
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
-          const sanitizedValue = String(value).replace(/\[/g, '[[]');
+          const sanitizedValue = String(value);
 
           // Menambahkan pengecualian untuk 'tglDari' dan 'tglSampai'
           if (key === 'tglDari' || key === 'tglSampai') {
@@ -289,12 +293,16 @@ export class PackinglistheaderService {
               key === 'updated_at' ||
               key === 'tglbukti'
             ) {
-              query.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else {
-              query.andWhere(`u.${key}`, 'like', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -508,8 +516,12 @@ export class PackinglistheaderService {
           'u.statusformat', // bank_id (integer)
           'u.info', // info (text)
           'u.modifiedby', // modifiedby (varchar(200))
-          trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"), // created_at (datetime)
-          trx.raw("TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"), // updated_at (datetime)
+          trx.raw(
+            "TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ), // created_at (datetime)
+          trx.raw(
+            "TO_CHAR(u.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ), // updated_at (datetime)
         ])
         .where('u.id', id);
 

@@ -1,8 +1,8 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { HttpException, Inject, Injectable, Logger } from '@nestjs/common';
 import { CreateMarketingorderanDto } from './dto/create-marketingorderan.dto';
 import { UpdateMarketingorderanDto } from './dto/update-marketingorderan.dto';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
 @Injectable()
@@ -161,6 +161,9 @@ export class MarketingorderanService {
 
       return updatedData || insertedData;
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       throw new Error(
         `Error inserted marketing orderan in service: ${error.message}`,
       );
@@ -198,11 +201,11 @@ export class MarketingorderanService {
         const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('p.nama', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('p.keterangan', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('p.singkatan', 'ilike', `%${sanitizedValue}%`)
-            // .orWhere('q.text', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('r.nama', 'ilike', `%${sanitizedValue}%`);
+            .orWhere('p.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('p.keterangan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('p.singkatan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            // .orWhere('q.text', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('r.nama', 'ilike', `%${escapeLike(sanitizedValue)}%`);
         });
       }
 
@@ -213,9 +216,17 @@ export class MarketingorderanService {
             if (key === 'statusaktif_nama') {
               query.andWhere(`q.id`, '=', sanitizedValue);
             } else if (key === 'marketing_nama') {
-              query.andWhere('r.nama', 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                'r.nama',
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             } else {
-              query.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `u.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }
@@ -254,6 +265,9 @@ export class MarketingorderanService {
         data: result,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error to findAll Marketing Orderan', error);
       throw new Error(error);
     }

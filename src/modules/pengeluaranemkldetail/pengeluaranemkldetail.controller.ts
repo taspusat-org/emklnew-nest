@@ -7,6 +7,7 @@ import {
   Param,
   Delete,
   Query,
+  HttpException,
 } from '@nestjs/common';
 import { PengeluaranemkldetailService } from './pengeluaranemkldetail.service';
 import { CreatePengeluaranemkldetailDto } from './dto/create-pengeluaranemkldetail.dto';
@@ -58,6 +59,7 @@ export class PengeluaranemkldetailController {
         error,
         error.message,
       );
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch marketing orderan in controller',
       );

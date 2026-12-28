@@ -57,6 +57,7 @@ export class AkunpusatController {
       return result;
     } catch (error) {
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error(`Error creating menu: ${error.message}`);
     }
   }
@@ -121,6 +122,7 @@ export class AkunpusatController {
     } catch (error) {
       await trx.rollback();
       console.error('Error updating akun pusat in controller:', error);
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to update akun pusat');
     }
   }

@@ -7,7 +7,7 @@ import { CreateConsigneedetailDto } from './dto/create-consigneedetail.dto';
 import { UpdateConsigneedetailDto } from './dto/update-consigneedetail.dto';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 
 @Injectable()
 export class ConsigneedetailService {
@@ -155,11 +155,7 @@ export class ConsigneedetailService {
         };
       }
       const query = trx
-        .from(
-          trx.raw(
-            `${this.tableName} as consigneedetail`,
-          ),
-        )
+        .from(trx.raw(`${this.tableName} as consigneedetail`))
         .select(
           'consigneedetail.id',
           'consigneedetail.consignee_id',
@@ -187,7 +183,11 @@ export class ConsigneedetailService {
 
         query.where((qb) => {
           searchFields.forEach((field) => {
-            qb.orWhere(`consigneedetail.${field}`, 'ilike', `%${sanitized}%`);
+            qb.orWhere(
+              `consigneedetail.${field}`,
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           });
         });
       }
@@ -204,7 +204,7 @@ export class ConsigneedetailService {
               query.andWhere(
                 'consigneedetail.bongkarke',
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
               break;
 
@@ -212,7 +212,7 @@ export class ConsigneedetailService {
               query.andWhere(
                 `consigneedetail.${key}`,
                 'ilike',
-                `%${sanitizedValue}%`,
+                `%${escapeLike(sanitizedValue)}%`,
               );
           }
         }
@@ -243,11 +243,14 @@ export class ConsigneedetailService {
       }
       const deletedData: any = [];
       for (const item of dataDetail) {
+        // Daftar id-nya datang dari form; baris yang sudah hilang duluan
+        // (kirim ganda) tidak boleh bikin 404 di tengah penghapusan massal.
         const deletedDataItem = await this.utilsService.lockAndDestroy(
           item.id,
           this.tableName,
           'id',
           trx,
+          { bolehTidakAda: true },
         );
         deletedData.push(deletedDataItem);
       }

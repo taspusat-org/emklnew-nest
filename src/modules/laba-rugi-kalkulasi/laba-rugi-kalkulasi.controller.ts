@@ -229,6 +229,7 @@ export class LabaRugiKalkulasiController {
     } catch (error) {
       trx.rollback();
       console.error('Error checking validation:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');
     }
   }
@@ -291,7 +292,9 @@ export class LabaRugiKalkulasiController {
       countRows: () =>
         this.labaRugiKalkulasiService.countExportRows(queryParams, dbMssql),
       streamRows: () =>
-        this.labaRugiKalkulasiService.buildExportQuery(queryParams, dbMssql).stream(),
+        this.labaRugiKalkulasiService
+          .buildExportQuery(queryParams, dbMssql)
+          .stream(),
       sheet: this.labaRugiKalkulasiService.exportSheet,
     });
   }

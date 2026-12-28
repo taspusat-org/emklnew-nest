@@ -4,6 +4,7 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  HttpException,
 } from '@nestjs/common';
 import { CreateJenisOrderanDto } from './dto/create-jenisorderan.dto';
 import { UpdateJenisOrderanDto } from './dto/update-jenisorderan.dto';
@@ -14,6 +15,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -48,7 +50,7 @@ export class JenisOrderanService {
     const dateFields = ['created_at', 'updated_at'];
 
     if (search && filters && Object.keys(filters).length > 0) {
-      const sanitizedValue = String(search).trim();
+      const sanitizedValue = escapeLike(String(search).trim());
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
@@ -58,10 +60,14 @@ export class JenisOrderanService {
             // jadi diam-diam tidak punya syarat apa pun lalu balas 0 baris.
             query.orWhereRaw(
               "to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
-            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `jo.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -72,15 +78,15 @@ export class JenisOrderanService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const sanitizedValue = String(rawValue);
+      const sanitizedValue = escapeLike(String(rawValue));
       if (dateFields.includes(key)) {
         qb.andWhereRaw("to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
         // ✅ prefix jo. agar konsisten dengan alias view
-        qb.andWhere(`jo.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`jo.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -99,6 +105,39 @@ export class JenisOrderanService {
     };
   }
 
+  /**
+   * Predikat "baris ini dan semua yang ada DI ATASNYA" untuk menghitung posisi.
+   *
+   * Harus mencerminkan urutan findAll PERSIS, termasuk tiebreaker `id`:
+   * membandingkan kolom urut saja menaruh baris di UJUNG blok kembarnya —
+   * sorotan setelah simpan lalu meleset sejauh jumlah kembarannya.
+   *
+   * NULL ikut aturan PostgreSQL: ASC menaruhnya paling bawah, DESC paling atas.
+   * Disalin dari jenisprosesfee, aliasnya saja yang beda (jo).
+   */
+  private posisiPredikat(
+    qb: any,
+    col: string,
+    dir: 'asc' | 'desc',
+    baris: Record<string, any>,
+  ): void {
+    const nilai = baris[col];
+    const sebelum = dir === 'desc' ? '>' : '<';
+
+    if (nilai === null || nilai === undefined) {
+      if (dir === 'asc') qb.whereNotNull(col);
+      qb.orWhere((q: any) =>
+        q.whereNull(col).andWhere('jo.id', '<=', baris.id),
+      );
+      return;
+    }
+
+    qb.where(col, sebelum, nilai).orWhere((q: any) =>
+      q.where(col, '=', nilai).andWhere('jo.id', '<=', baris.id),
+    );
+    if (dir === 'desc') qb.orWhereNull(col);
+  }
+
   private resolvePositionOrder(
     sortBy: string,
     sortDirection: string,
@@ -111,14 +150,27 @@ export class JenisOrderanService {
         // Yang tampil di grid teksnya, bukan id parameter-nya.
         return { col: 'text', dir };
       default:
-        return { col: sortBy, dir };
+        // Fallback WAJIB: create/update dipanggil dengan payload yang kadang
+        // tidak membawa sortBy, dan `where(undefined, ...)` bikin query gagal.
+        return { col: sortBy || 'nama', dir };
     }
   }
 
   async create(CreateJenisOrderanDto: any, trx: any) {
     try {
-      const { sortBy, sortDirection, filters, search, page, limit, info } =
-        CreateJenisOrderanDto;
+      const {
+        sortBy,
+        sortDirection,
+        filters,
+        search,
+        page,
+        limit: limitMentah,
+        info,
+      } = CreateJenisOrderanDto;
+      // limit WAJIB angka: dari query string isinya string ('50') sehingga
+      // `dataIndex += limit` menyambung teks ('0'+'50'='050') dan itemIndex
+      // ngaco. Tanpa limit sama sekali, pageNumber jadi NaN.
+      const limit = Number(limitMentah) > 0 ? Number(limitMentah) : 50;
 
       const uuid = await uuidV7(trx);
       const insertData = this.buildInsertData(CreateJenisOrderanDto, uuid);
@@ -148,7 +200,7 @@ export class JenisOrderanService {
         );
         const resultposition = await trx(`${this.viewName} as jo`)
           .count('* as posisi')
-          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
+          .where((qb) => this.posisiPredikat(qb, posCol, posDir, existingData))
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 
@@ -173,7 +225,7 @@ export class JenisOrderanService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -204,10 +256,19 @@ export class JenisOrderanService {
         trx,
       );
 
-      await this.redisService.set(
-        `${this.tableName}-page-${pageNumber}`,
-        JSON.stringify(allFetchedData),
-      );
+      // Cache halaman ini cuma titipan: `REDIS_CLIENT` adalah instance ioredis
+      // mentah (lihat redis.module.ts) — BUKAN RedisService yang menelan error
+      // — jadi tanpa try/catch, Redis yang mati ("Stream isn't writeable")
+      // menggagalkan SIMPAN yang sudah berhasil dan me-rollback transaksinya.
+      // Grid tetap jalan karena `pagedData` ikut di respons ini.
+      try {
+        await this.redisService.set(
+          `${this.tableName}-page-${pageNumber}`,
+          JSON.stringify(allFetchedData),
+        );
+      } catch (error) {
+        console.error('Gagal menulis cache halaman grid (diabaikan):', error);
+      }
 
       return {
         newItem,
@@ -334,6 +395,9 @@ export class JenisOrderanService {
         },
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       this.logger.error('Error fetching jenisorderan data', error?.stack);
       throw new InternalServerErrorException(
         'Failed to fetch jenisorderan data',
@@ -349,7 +413,17 @@ export class JenisOrderanService {
         throw new Error('Jenis Orderan not found');
       }
 
-      const { sortBy, sortDirection, filters, search, limit } = data;
+      const {
+        sortBy,
+        sortDirection,
+        filters,
+        search,
+        limit: limitMentah,
+      } = data;
+      // limit WAJIB angka: dari query string isinya string ('50') sehingga
+      // `dataIndex += limit` menyambung teks ('0'+'50'='050') dan itemIndex
+      // ngaco. Tanpa limit sama sekali, pageNumber jadi NaN.
+      const limit = Number(limitMentah) > 0 ? Number(limitMentah) : 50;
       const insertData = this.buildInsertData(data);
       delete insertData.id;
       delete insertData.created_at;
@@ -393,7 +467,7 @@ export class JenisOrderanService {
         );
         const resultposition = await trx(`${this.viewName} as jo`)
           .count('* as posisi')
-          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
+          .where((qb) => this.posisiPredikat(qb, posCol, posDir, existingData))
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 
@@ -418,7 +492,7 @@ export class JenisOrderanService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -447,10 +521,19 @@ export class JenisOrderanService {
         trx,
       );
 
-      await this.redisService.set(
-        `${this.tableName}-page-${pageNumber}`,
-        JSON.stringify(allFetchedData),
-      );
+      // Cache halaman ini cuma titipan: `REDIS_CLIENT` adalah instance ioredis
+      // mentah (lihat redis.module.ts) — BUKAN RedisService yang menelan error
+      // — jadi tanpa try/catch, Redis yang mati ("Stream isn't writeable")
+      // menggagalkan SIMPAN yang sudah berhasil dan me-rollback transaksinya.
+      // Grid tetap jalan karena `pagedData` ikut di respons ini.
+      try {
+        await this.redisService.set(
+          `${this.tableName}-page-${pageNumber}`,
+          JSON.stringify(allFetchedData),
+        );
+      } catch (error) {
+        console.error('Gagal menulis cache halaman grid (diabaikan):', error);
+      }
       return {
         updatedItem,
         itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
@@ -466,6 +549,13 @@ export class JenisOrderanService {
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
+      // `lockAndDestroy` memulangkan `true` kalau barisnya tidak ada, bukan
+      // error — tanpa cek ini DELETE id asing dijawab 200 "berhasil".
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException('DATA JENIS ORDERAN TIDAK DITEMUKAN.');
+      }
+
       const deletedData = await this.utilsService.lockAndDestroy(
         id,
         this.tableName,
@@ -488,6 +578,9 @@ export class JenisOrderanService {
 
       return { status: 200, message: 'Data deleted successfully', deletedData };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error deleting data:', error);
       if (error instanceof NotFoundException) {
         throw error;

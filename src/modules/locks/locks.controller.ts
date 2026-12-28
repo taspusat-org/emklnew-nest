@@ -11,6 +11,7 @@ import {
   Req,
   UsePipes,
   Query,
+  HttpException,
 } from '@nestjs/common';
 import { LocksService } from './locks.service';
 import { CreateLockDto } from './dto/create-lock.dto';
@@ -86,6 +87,7 @@ export class LocksController {
       };
     } catch (error) {
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error(`Error: ${error.message}`);
     }
   }

@@ -1,4 +1,6 @@
 import {
+  BadRequestException,
+  HttpException,
   Inject,
   Injectable,
   InternalServerErrorException,
@@ -14,6 +16,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -35,6 +38,15 @@ export class PengeluaranemklgantungService {
   private readonly tableName = 'pengeluaranemklgantung';
   private readonly viewName = 'vpengeluaranemklgantung';
 
+  /**
+   * `format` dan `statusaktif` adalah FK ke tabel parameter. Isian yang tidak
+   * ada di sana melanggar FK (SQLSTATE 23503) — itu isian yang salah, jadi 400,
+   * bukan 500.
+   */
+  private isForeignKeyError(error: any): boolean {
+    return error?.code === '23503';
+  }
+
   private applyFilters(
     qb: any,
     filters: Record<string, any>,
@@ -48,7 +60,7 @@ export class PengeluaranemklgantungService {
     const dateFields = ['created_at', 'updated_at'];
 
     if (search && filters && Object.keys(filters).length > 0) {
-      const sanitizedValue = String(search).trim();
+      const sanitizedValue = escapeLike(String(search).trim());
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
@@ -58,10 +70,14 @@ export class PengeluaranemklgantungService {
             // jadi diam-diam tidak punya syarat apa pun lalu balas 0 baris.
             query.orWhereRaw(
               "to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?",
-              [field, `%${sanitizedValue}%`],
+              [field, `%${escapeLike(sanitizedValue)}%`],
             );
           } else {
-            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
+            query.orWhere(
+              `jo.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -72,15 +88,15 @@ export class PengeluaranemklgantungService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const sanitizedValue = String(rawValue);
+      const sanitizedValue = escapeLike(String(rawValue));
       if (dateFields.includes(key)) {
         qb.andWhereRaw("to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
         // ✅ prefix jo. agar konsisten dengan alias view
-        qb.andWhere(`jo.${key}`, 'ilike', `%${sanitizedValue}%`);
+        qb.andWhere(`jo.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -113,14 +129,27 @@ export class PengeluaranemklgantungService {
         // grid adalah teksnya.
         return { col: 'format_text', dir };
       default:
-        return { col: sortBy, dir };
+        // Fallback WAJIB: create/update dipanggil dengan payload yang kadang
+        // tidak membawa sortBy, dan `where(undefined, ...)` bikin query gagal.
+        return { col: sortBy || 'nama', dir };
     }
   }
 
   async create(CreatePengeluaranemklgantungDto: any, trx: any) {
     try {
-      const { sortBy, sortDirection, filters, search, page, limit, info } =
-        CreatePengeluaranemklgantungDto;
+      const {
+        sortBy,
+        sortDirection,
+        filters,
+        search,
+        page,
+        limit: limitMentah,
+        info,
+      } = CreatePengeluaranemklgantungDto;
+      // limit WAJIB angka: dari query string isinya string ('50') sehingga
+      // `dataIndex += limit` menyambung teks ('0'+'50'='050') dan itemIndex
+      // ngaco. Tanpa limit sama sekali, pageNumber jadi NaN.
+      const limit = Number(limitMentah) > 0 ? Number(limitMentah) : 50;
 
       const uuid = await uuidV7(trx);
       const insertData = this.buildInsertData(
@@ -178,7 +207,7 @@ export class PengeluaranemklgantungService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -231,8 +260,20 @@ export class PengeluaranemklgantungService {
         pagedData,
       };
     } catch (error) {
-      throw new Error(
-        `Error creating pengeluaran emkl gantung: ${error.message}`,
+      if (error instanceof HttpException) throw error;
+      if (this.isForeignKeyError(error)) {
+        throw new BadRequestException([
+          {
+            path: [
+              error.constraint?.includes('format') ? 'format' : 'statusaktif',
+            ],
+            message: 'Pilihan tidak valid',
+          },
+        ]);
+      }
+      console.error('Error creating pengeluaran emkl gantung:', error);
+      throw new InternalServerErrorException(
+        'Failed to create pengeluaran emkl gantung',
       );
     }
   }
@@ -253,7 +294,7 @@ export class PengeluaranemklgantungService {
 
       const sortBy = sort?.sortBy || 'nama'; // fix: was 'creditlimit'
       const sortDirection =
-        sort?.sortDirection?.toLowerCase() === 'asc' ? 'asc' : 'desc';
+        sort?.sortDirection?.toLowerCase() === 'desc' ? 'desc' : 'asc';
       const safeFilters = filters || {};
       // Count dari tabel BASE (pengeluaranemklgantung), bukan view vpengeluaranemklgantung. View hanya
       // menambah kolom _text/_memo lewat LEFT JOIN ke parameter — LEFT JOIN tidak
@@ -369,7 +410,17 @@ export class PengeluaranemklgantungService {
         throw new Error('Pengeluaran Emkl Gantung not found');
       }
 
-      const { sortBy, sortDirection, filters, search, limit } = data;
+      const {
+        sortBy,
+        sortDirection,
+        filters,
+        search,
+        limit: limitMentah,
+      } = data;
+      // limit WAJIB angka: dari query string isinya string ('50') sehingga
+      // `dataIndex += limit` menyambung teks ('0'+'50'='050') dan itemIndex
+      // ngaco. Tanpa limit sama sekali, pageNumber jadi NaN.
+      const limit = Number(limitMentah) > 0 ? Number(limitMentah) : 50;
       const insertData = this.buildInsertData(data);
       delete insertData.id;
       delete insertData.created_at;
@@ -438,7 +489,7 @@ export class PengeluaranemklgantungService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -488,13 +539,35 @@ export class PengeluaranemklgantungService {
         pagedData,
       };
     } catch (error) {
+      if (error instanceof HttpException) throw error;
+      if (this.isForeignKeyError(error)) {
+        throw new BadRequestException([
+          {
+            path: [
+              error.constraint?.includes('format') ? 'format' : 'statusaktif',
+            ],
+            message: 'Pilihan tidak valid',
+          },
+        ]);
+      }
       console.error('Error updating Pengeluaran Emkl Gantung:', error);
-      throw new Error('Failed to update Pengeluaran Emkl Gantung');
+      throw new InternalServerErrorException(
+        'Failed to update Pengeluaran Emkl Gantung',
+      );
     }
   }
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
+      // `lockAndDestroy` memulangkan `true` kalau barisnya tidak ada, bukan
+      // error — tanpa cek ini DELETE id asing dijawab 200 "berhasil".
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException(
+          'DATA PENGELUARAN EMKL GANTUNG TIDAK DITEMUKAN.',
+        );
+      }
+
       const deletedData = await this.utilsService.lockAndDestroy(
         id,
         this.tableName,
@@ -518,7 +591,7 @@ export class PengeluaranemklgantungService {
       return { status: 200, message: 'Data deleted successfully', deletedData };
     } catch (error) {
       console.error('Error deleting data:', error);
-      if (error instanceof NotFoundException) {
+      if (error instanceof HttpException) {
         throw error;
       }
       throw new InternalServerErrorException('Failed to delete data');

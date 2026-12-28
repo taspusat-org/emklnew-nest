@@ -4,6 +4,7 @@ import {
   Param,
   Query,
   InternalServerErrorException,
+  HttpException,
 } from '@nestjs/common';
 import { ScheduleDetailService } from './schedule-detail.service';
 import { dbMssql } from 'src/common/utils/db';
@@ -52,6 +53,7 @@ export class ScheduleDetailController {
     } catch (error) {
       trx.rollback();
       console.error('Error fetching data schedule detail in controller', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException(
         'Failed to fetch schedule detail in controller',
       );

@@ -8,6 +8,7 @@ import {
   Delete,
   Query,
   UsePipes,
+  HttpException,
 } from '@nestjs/common';
 import { PenerimaandetailService } from './penerimaandetail.service';
 import { CreatePenerimaandetailDto } from './dto/create-penerimaandetail.dto';

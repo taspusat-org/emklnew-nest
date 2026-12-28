@@ -93,6 +93,7 @@ export class PengeluaranemklgantungController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@PENGELUARANEMKLGANTUNG
   @UsePipes(new ZodValidationPipe(FindAllSchema))
@@ -129,7 +130,10 @@ export class PengeluaranemklgantungController {
   //@PENGELUARANEMKLGANTUNG
   async update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdatePengeluaranemklgantungSchema))
+    @Body(
+      new ZodValidationPipe(UpdatePengeluaranemklgantungSchema),
+      KeyboardOnlyValidationPipe,
+    )
     data: UpdatePengeluaranemklgantungDto,
     @Req() req,
   ) {

@@ -14,6 +14,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
@@ -47,7 +48,7 @@ export class AlatbayarService {
     const dateFields = ['created_at', 'updated_at'];
 
     if (search && filters && Object.keys(filters).length > 0) {
-      const sanitizedValue = String(search).replace(/\[/g, '[[]').trim();
+      const sanitizedValue = String(search).trim();
       qb.where((query) => {
         searchFields.forEach((field) => {
           if (dateFields.includes(field)) {
@@ -55,10 +56,10 @@ export class AlatbayarService {
             // callback grup dievaluasi tidak ikut ter-compile (hilang diam-diam)
             query.orWhereRaw("TO_CHAR(ab.??, 'DD-MM-YYYY HH24:MI:SS') like ?", [
               field,
-              `%${sanitizedValue}%`,
+              `%${escapeLike(sanitizedValue)}%`,
             ]);
           } else {
-            query.orWhere(field, 'like', `%${sanitizedValue}%`);
+            query.orWhere(field, 'ilike', `%${escapeLike(sanitizedValue)}%`);
           }
         });
       });
@@ -69,15 +70,15 @@ export class AlatbayarService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const sanitizedValue = String(rawValue).replace(/\[/g, '[[]');
+      const sanitizedValue = String(rawValue);
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(ab.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
           key,
-          `%${sanitizedValue}%`,
+          `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else {
         // ✅ prefix ab. agar konsisten dengan alias view
-        qb.andWhere(`ab.${key}`, 'like', `%${sanitizedValue}%`);
+        qb.andWhere(`ab.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
     });
   }
@@ -161,7 +162,7 @@ export class AlatbayarService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },
@@ -454,7 +455,7 @@ export class AlatbayarService {
           search: search || '',
           filters: filters || {},
           pagination: { page: startPage, limit: totalDataNeeded, customOffset },
-          sort: { sortBy, sortDirection: sortDirection.toLowerCase() },
+          sort: { sortBy, sortDirection: sortDirection?.toLowerCase() },
           isLookUp: false,
           useCustomOffset: true,
         },

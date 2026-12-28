@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { HttpException, Injectable } from '@nestjs/common';
+import { escapeLike } from 'src/utils/utils.service';
 import { AcosModel } from './acos.model';
 import { dbMssql } from 'src/common/utils/db';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -53,9 +54,9 @@ export class AcosService {
         query.where((builder) => {
           builder
 
-            .orWhere('class', 'like', `%${search}%`)
-            .orWhere('method', 'like', `%${search}%`)
-            .orWhere('nama', 'like', `%${search}%`);
+            .orWhere('class', 'ilike', `%${escapeLike(search)}%`)
+            .orWhere('method', 'ilike', `%${escapeLike(search)}%`)
+            .orWhere('nama', 'ilike', `%${escapeLike(search)}%`);
         });
       }
 
@@ -63,7 +64,7 @@ export class AcosService {
       if (filters) {
         for (const [key, value] of Object.entries(filters)) {
           if (value) {
-            query.andWhere(key, 'like', `%${value}%`);
+            query.andWhere(key, 'ilike', `%${escapeLike(value)}%`);
           }
         }
       }
@@ -94,6 +95,9 @@ export class AcosService {
         },
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error fetching data:', error);
       throw new Error('Failed to fetch data');
     }

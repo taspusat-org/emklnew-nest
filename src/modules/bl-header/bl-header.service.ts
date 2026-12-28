@@ -11,6 +11,7 @@ import {
   withUuidV7,
   formatDateToSQL,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { BlDetailRincianService } from '../bl-detail-rincian/bl-detail-rincian.service';
@@ -19,6 +20,7 @@ import {
   Injectable,
   InternalServerErrorException,
   HttpException,
+  NotFoundException,
 } from '@nestjs/common';
 import { BlDetailRincianBiayaService } from '../bl-detail-rincian-biaya/bl-detail-rincian-biaya.service';
 
@@ -38,7 +40,7 @@ export class BlHeaderService {
     private readonly blDetailService: BlDetailService,
     private readonly blDetailRincianService: BlDetailRincianService,
     private readonly blDetailRincianBiayaService: BlDetailRincianBiayaService,
-  ) { }
+  ) {}
 
   async create(data: any, trx: any) {
     try {
@@ -267,26 +269,38 @@ export class BlHeaderService {
     );
 
     if (search && searchFields.length > 0) {
-      const sanitized = String(search).trim();
+      const sanitized = escapeLike(String(search).trim());
       qb.where((inner: any) => {
         searchFields.forEach((field) => {
           if (field === 'tglbukti' || field === 'tglberangkat') {
             inner.orWhereRaw(`TO_CHAR(u.${field}, 'DD-MM-YYYY') ilike ?`, [
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else if (field === 'created_at' || field === 'updated_at') {
             inner.orWhereRaw(
               `TO_CHAR(u.${field}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`,
-              [`%${sanitized}%`],
+              [`%${escapeLike(sanitized)}%`],
             );
           } else if (field === 'pelayaran_text') {
-            inner.orWhere('u.pelayaran_nama', 'ilike', `%${sanitized}%`);
+            inner.orWhere(
+              'u.pelayaran_nama',
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           } else if (field === 'kapal_text') {
-            inner.orWhere('u.kapal_nama', 'ilike', `%${sanitized}%`);
+            inner.orWhere(
+              'u.kapal_nama',
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           } else if (field === 'tujuankapal_text') {
-            inner.orWhere('u.tujuankapal_nama', 'ilike', `%${sanitized}%`);
+            inner.orWhere(
+              'u.tujuankapal_nama',
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           } else {
-            inner.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+            inner.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           }
         });
       });
@@ -297,23 +311,23 @@ export class BlHeaderService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const value = String(rawValue);
+      const value = escapeLike(String(rawValue));
       if (key === 'tglbukti' || key === 'tglberangkat') {
         qb.andWhereRaw(`TO_CHAR(u.${key}, 'DD-MM-YYYY') ilike ?`, [
-          `%${value}%`,
+          `%${escapeLike(value)}%`,
         ]);
       } else if (key === 'created_at' || key === 'updated_at') {
         qb.andWhereRaw(`TO_CHAR(u.${key}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`, [
-          `%${value}%`,
+          `%${escapeLike(value)}%`,
         ]);
       } else if (key === 'pelayaran_text') {
-        qb.andWhere('u.pelayaran_nama', 'ilike', `%${value}%`);
+        qb.andWhere('u.pelayaran_nama', 'ilike', `%${escapeLike(value)}%`);
       } else if (key === 'kapal_text') {
-        qb.andWhere('u.kapal_nama', 'ilike', `%${value}%`);
+        qb.andWhere('u.kapal_nama', 'ilike', `%${escapeLike(value)}%`);
       } else if (key === 'tujuankapal_text') {
-        qb.andWhere('u.tujuankapal_nama', 'ilike', `%${value}%`);
+        qb.andWhere('u.tujuankapal_nama', 'ilike', `%${escapeLike(value)}%`);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${value}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
       }
     });
   }
@@ -787,6 +801,14 @@ export class BlHeaderService {
 
   async delete(id: string, trx: any, modifiedby: any) {
     try {
+      // lockAndDestroy memulangkan `true` (bukan error) saat baris tidak ada,
+      // sehingga tanpa cek ini DELETE id ngawur balas 200 "deleted" padahal
+      // tidak ada yang terhapus.
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException('DATA BL TIDAK DITEMUKAN.');
+      }
+
       const checkDataDetail = await trx('bldetail')
         .select('id')
         .where('bl_id', id);

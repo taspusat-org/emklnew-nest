@@ -66,6 +66,7 @@ export class MenuController {
       return { data: menus };
     } catch (error) {
       console.error('Error searching menu:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch search menus');
     }
   }
@@ -189,6 +190,7 @@ export class MenuController {
     } catch (error) {
       trx.rollback();
       console.error('Error fetching all menus:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to fetch menus');
     }
   }
@@ -303,6 +305,7 @@ export class MenuController {
       console.error('Error fetching data by id:', error);
 
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to fetch data by id');
     }
   }
@@ -321,6 +324,7 @@ export class MenuController {
       console.error('Error fetching data by id:', error);
 
       await trx.rollback();
+      if (error instanceof HttpException) throw error;
       throw new Error('Failed to fetch data by id');
     }
   }
@@ -346,6 +350,7 @@ export class MenuController {
       // Rollback the transaction in case of error
       await trx.rollback();
       console.error('Error updating menu sequence in controller:', error);
+      if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to update menu sequence');
     }
   }

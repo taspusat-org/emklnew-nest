@@ -4,6 +4,7 @@ import {
   Injectable,
   InternalServerErrorException,
   OnModuleInit,
+  BadRequestException,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { CreatePenerimaanemklheaderDto } from './dto/create-penerimaanemklheader.dto';
@@ -13,6 +14,7 @@ import {
   withUuidV7,
   formatDateToSQL,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { tandatanya } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
@@ -96,6 +98,13 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           insertData[field] = insertData[field].toUpperCase();
         }
       });
+      // knex menolak binding undefined SEBELUM query jalan, jadi error-nya
+      // keluar sebagai 500 tanpa petunjuk field.
+      if (!String(data.format ?? '').trim()) {
+        throw new BadRequestException([
+          { path: ['format'], message: 'FORMAT WAJIB DIISI' },
+        ]);
+      }
       const parameter = await trx('parameter')
         .select(
           'grp',
@@ -334,10 +343,10 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           const fmt = kolomTanggal(field);
           if (fmt) {
             inner.orWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else {
-            inner.orWhere(col, 'ilike', `%${sanitized}%`);
+            inner.orWhere(col, 'ilike', `%${escapeLike(sanitized)}%`);
           }
         });
       });
@@ -353,9 +362,11 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       const value = String(rawValue);
       const fmt = kolomTanggal(key);
       if (fmt) {
-        qb.andWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [`%${value}%`]);
+        qb.andWhereRaw(`TO_CHAR(${col}, ${fmt}) ilike ?`, [
+          `%${escapeLike(value)}%`,
+        ]);
       } else {
-        qb.andWhere(col, 'ilike', `%${value}%`);
+        qb.andWhere(col, 'ilike', `%${escapeLike(value)}%`);
       }
     });
   }

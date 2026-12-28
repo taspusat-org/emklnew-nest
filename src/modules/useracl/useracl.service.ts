@@ -4,11 +4,12 @@ import {
   InternalServerErrorException,
   Logger,
   NotFoundException,
+  HttpException,
 } from '@nestjs/common';
 import { CreateUseraclDto } from './dto/create-useracl.dto';
 import { UpdateUseraclDto } from './dto/update-useracl.dto';
 import { dbMssql } from 'src/common/utils/db';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { withUuidV7, UtilsService } from 'src/utils/utils.service';
 
 @Injectable()
 export class UseraclService {
@@ -42,6 +43,9 @@ export class UseraclService {
         data: result,
       };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       this.logger.error('Error fetching user ACL', error.stack);
       throw new Error('Failed to fetch user ACL');
     }
@@ -92,6 +96,9 @@ export class UseraclService {
       await trx('users').update({ menu: menuString }).where('id', id);
       return { status: true, message: 'USER and ACL updated successfully' };
     } catch (error) {
+      // HttpException (400 validasi, 404 tidak ditemukan) WAJIB diteruskan
+      // apa adanya; dibungkus ulang jadi 500 dan pesannya hilang.
+      if (error instanceof HttpException) throw error;
       console.error('Error updating user and ACL:', error);
       throw new InternalServerErrorException('Failed to update user and ACL');
     }

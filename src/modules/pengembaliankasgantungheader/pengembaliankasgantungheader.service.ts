@@ -29,6 +29,7 @@ import {
   getFetchedPages,
   UtilsService,
   uuidV7,
+  escapeLike,
 } from 'src/utils/utils.service';
 import {
   CreatePengembaliankasgantungheaderDto,
@@ -283,14 +284,17 @@ export class PengembaliankasgantungheaderService {
   ): void {
     const where = mode === 'and' ? 'andWhereRaw' : 'orWhereRaw';
     if (this.DATE_COLUMNS.includes(key)) {
-      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [key, `%${value}%`]);
+      qb[where]("to_char(u.??, 'DD-MM-YYYY') ilike ?", [
+        key,
+        `%${escapeLike(value)}%`,
+      ]);
     } else if (this.DATETIME_COLUMNS.includes(key)) {
       qb[where]("to_char(u.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
         key,
-        `%${value}%`,
+        `%${escapeLike(value)}%`,
       ]);
     } else {
-      qb[where]('u.?? ilike ?', [key, `%${value}%`]);
+      qb[where]('u.?? ilike ?', [key, `%${escapeLike(value)}%`]);
     }
   }
 

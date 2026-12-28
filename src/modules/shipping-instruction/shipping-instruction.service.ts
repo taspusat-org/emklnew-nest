@@ -18,6 +18,7 @@ import {
   withUuidV7,
   formatDateToSQL,
   UtilsService,
+  escapeLike,
 } from 'src/utils/utils.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { ShippingInstructionDetailService } from '../shipping-instruction-detail/shipping-instruction-detail.service';
@@ -348,30 +349,42 @@ export class ShippingInstructionService {
     );
 
     if (search) {
-      const sanitized = String(search).trim();
+      const sanitized = escapeLike(String(search).trim());
       qb.where((inner: any) => {
         searchFields.forEach((field) => {
           if (field === 'tglbukti') {
             inner.orWhereRaw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') ilike ?", [
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else if (field === 'tglberangkat') {
             inner.orWhereRaw("TO_CHAR(u.tglberangkat, 'DD-MM-YYYY') ilike ?", [
-              `%${sanitized}%`,
+              `%${escapeLike(sanitized)}%`,
             ]);
           } else if (field === 'created_at' || field === 'updated_at') {
             inner.orWhereRaw(
               `TO_CHAR(u.${field}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`,
-              [`%${sanitized}%`],
+              [`%${escapeLike(sanitized)}%`],
             );
           } else if (field === 'pelayaran_text') {
-            inner.orWhere('u.pelayaran_nama', 'ilike', `%${sanitized}%`);
+            inner.orWhere(
+              'u.pelayaran_nama',
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           } else if (field === 'kapal_text') {
-            inner.orWhere('u.kapal_nama', 'ilike', `%${sanitized}%`);
+            inner.orWhere(
+              'u.kapal_nama',
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           } else if (field === 'tujuankapal_text') {
-            inner.orWhere('u.tujuankapal_nama', 'ilike', `%${sanitized}%`);
+            inner.orWhere(
+              'u.tujuankapal_nama',
+              'ilike',
+              `%${escapeLike(sanitized)}%`,
+            );
           } else {
-            inner.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
+            inner.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
           }
         });
       });
@@ -382,27 +395,27 @@ export class ShippingInstructionService {
       if (rawValue === null || rawValue === undefined || rawValue === '')
         return;
 
-      const value = String(rawValue);
+      const value = escapeLike(String(rawValue));
       if (key === 'tglbukti') {
         qb.andWhereRaw("TO_CHAR(u.tglbukti, 'DD-MM-YYYY') ilike ?", [
-          `%${value}%`,
+          `%${escapeLike(value)}%`,
         ]);
       } else if (key === 'tglberangkat') {
         qb.andWhereRaw("TO_CHAR(u.tglberangkat, 'DD-MM-YYYY') ilike ?", [
-          `%${value}%`,
+          `%${escapeLike(value)}%`,
         ]);
       } else if (key === 'created_at' || key === 'updated_at') {
         qb.andWhereRaw(`TO_CHAR(u.${key}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`, [
-          `%${value}%`,
+          `%${escapeLike(value)}%`,
         ]);
       } else if (key === 'pelayaran_text') {
-        qb.andWhere('u.pelayaran_nama', 'ilike', `%${value}%`);
+        qb.andWhere('u.pelayaran_nama', 'ilike', `%${escapeLike(value)}%`);
       } else if (key === 'kapal_text') {
-        qb.andWhere('u.kapal_nama', 'ilike', `%${value}%`);
+        qb.andWhere('u.kapal_nama', 'ilike', `%${escapeLike(value)}%`);
       } else if (key === 'tujuankapal_text') {
-        qb.andWhere('u.tujuankapal_nama', 'ilike', `%${value}%`);
+        qb.andWhere('u.tujuankapal_nama', 'ilike', `%${escapeLike(value)}%`);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${value}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
       }
     });
   }
@@ -697,6 +710,15 @@ export class ShippingInstructionService {
 
   async delete(id: string, trx: any, modifiedby: any) {
     try {
+      // `lockAndDestroy` memulangkan `true` kalau barisnya tidak ada, bukan
+      // error — tanpa cek ini DELETE id asing dijawab 200 "berhasil".
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException(
+          'DATA SHIPPING INSTRUCTION TIDAK DITEMUKAN.',
+        );
+      }
+
       const checkDataDetail = await trx('shippinginstructiondetail')
         .select('id')
         .where('shippinginstruction_id', id);

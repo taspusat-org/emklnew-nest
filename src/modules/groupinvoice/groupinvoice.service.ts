@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Column, Workbook } from 'exceljs';
 import { LocksService } from '../locks/locks.service';
-import { withUuidV7, UtilsService  } from 'src/utils/utils.service';
+import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { GlobalService } from '../global/global.service';
 import { RedisService } from 'src/common/redis/redis.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
@@ -141,8 +141,12 @@ export class GroupInvoiceService {
           'p.keterangan',
           'p.statusaktif',
           'p.modifiedby',
-          trx.raw("TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
-          trx.raw("TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at"),
+          trx.raw(
+            "TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at",
+          ),
+          trx.raw(
+            "TO_CHAR(p.updated_at, 'DD-MM-YYYY HH24:MI:SS') as updated_at",
+          ),
           'statusaktif.memo',
           'statusaktif.text as statusaktif_nama',
         ])
@@ -156,14 +160,18 @@ export class GroupInvoiceService {
         const sanitizedValue = String(search);
         query.where((builder) => {
           builder
-            .orWhere('p.kode', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('p.keterangan', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('p.modifiedby', 'ilike', `%${sanitizedValue}%`)
+            .orWhere('p.kode', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('p.keterangan', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere('p.modifiedby', 'ilike', `%${escapeLike(sanitizedValue)}%`)
             // .orWhereRaw("TO_CHAR(p.created_at, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-            //   `%${sanitizedValue}%`,
+            //   `%${escapeLike(sanitizedValue)}%`,
             // ])
-            .orWhere('p.created_at', 'ilike', `%${sanitizedValue}%`)
-            .orWhere('p.updated_at', 'ilike', `%${sanitizedValue}%`);
+            .orWhere('p.created_at', 'ilike', `%${escapeLike(sanitizedValue)}%`)
+            .orWhere(
+              'p.updated_at',
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
         });
       }
 
@@ -172,14 +180,18 @@ export class GroupInvoiceService {
           const sanitizedValue = String(value);
           if (value) {
             if (key === 'created_at' || key === 'updated_at') {
-              query.andWhereRaw("TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
-                key,
-                `%${sanitizedValue}%`,
-              ]);
+              query.andWhereRaw(
+                "TO_CHAR(p.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?",
+                [key, `%${escapeLike(sanitizedValue)}%`],
+              );
             } else if (key === 'statusaktif_nama') {
               query.andWhere(`statusaktif.id`, '=', sanitizedValue);
             } else {
-              query.andWhere(`p.${key}`, 'ilike', `%${sanitizedValue}%`);
+              query.andWhere(
+                `p.${key}`,
+                'ilike',
+                `%${escapeLike(sanitizedValue)}%`,
+              );
             }
           }
         }

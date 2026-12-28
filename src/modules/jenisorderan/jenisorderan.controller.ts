@@ -90,6 +90,7 @@ export class JenisOrderanController {
     }
   }
 
+  @UseGuards(AuthGuard)
   @Get()
   //@JENISORDERAN
   @UsePipes(new ZodValidationPipe(FindAllSchema))
@@ -126,7 +127,10 @@ export class JenisOrderanController {
   //@JENISORDERAN
   async update(
     @Param('id') id: string,
-    @Body(new ZodValidationPipe(UpdateJenisOrderanSchema))
+    @Body(
+      new ZodValidationPipe(UpdateJenisOrderanSchema),
+      KeyboardOnlyValidationPipe,
+    )
     data: UpdateJenisOrderanDto,
     @Req() req,
   ) {
