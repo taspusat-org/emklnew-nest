@@ -305,7 +305,14 @@ export class ShippingInstructionDetailService {
 
       // PROSES DETAIL RINCIAN
       // Gabungkan detail yang sudah ada dengan yang baru diinsert
-      const allDetails = [...(updatedData || []), ...(insertedData || [])];
+      // Urutan RETURNING tidak dijamin sama dengan urutan isian, jadi baris lama
+      // dicocokkan lewat id supaya rincian tidak menempel ke detail lain.
+      const barisBaru = [...(insertedData || [])];
+      const allDetails = mainDataToInsert.map((item) =>
+        String(item.id) === '0'
+          ? barisBaru.shift()
+          : updatedData.find((row: any) => row.id === item.id),
+      );
 
       for (let i = 0; i < allRincian.length; i++) {
         const rincianItem = allRincian[i];

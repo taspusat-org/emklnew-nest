@@ -213,10 +213,10 @@ export class ShippingInstructionController {
         modifiedby,
       );
 
-      trx.commit();
+      await trx.commit();
       return result;
     } catch (error) {
-      trx.rollback();
+      await trx.rollback();
       console.error(
         'Error deleting shipping instruction in controller:',
         error,
@@ -259,10 +259,10 @@ export class ShippingInstructionController {
         editedby,
         trx,
       );
-      trx.commit();
+      await trx.commit();
       return forceEdit;
     } catch (error) {
-      trx.rollback();
+      await trx.rollback();
       console.error('Error checking validation:', error);
       if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');

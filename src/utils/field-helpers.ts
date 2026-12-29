@@ -77,7 +77,7 @@ export function zodDateField(label: string, required: boolean) {
         }
         return;
       }
-      if (formatDateToSQL(value) === null) {
+      if (String(value).includes('/') || formatDateToSQL(value) === null) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: `${L} HARUS BERFORMAT DD-MM-YYYY`,

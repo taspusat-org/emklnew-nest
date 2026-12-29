@@ -60,14 +60,10 @@ export class JenisOrderanService {
             // jadi diam-diam tidak punya syarat apa pun lalu balas 0 baris.
             query.orWhereRaw(
               "to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?",
-              [field, `%${escapeLike(sanitizedValue)}%`],
+              [field, `%${sanitizedValue}%`],
             );
           } else {
-            query.orWhere(
-              `jo.${field}`,
-              'ilike',
-              `%${escapeLike(sanitizedValue)}%`,
-            );
+            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
           }
         });
       });
@@ -82,11 +78,11 @@ export class JenisOrderanService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
-          `%${escapeLike(sanitizedValue)}%`,
+          `%${sanitizedValue}%`,
         ]);
       } else {
         // ✅ prefix jo. agar konsisten dengan alias view
-        qb.andWhere(`jo.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
+        qb.andWhere(`jo.${key}`, 'ilike', `%${sanitizedValue}%`);
       }
     });
   }
@@ -278,6 +274,9 @@ export class JenisOrderanService {
         pagedData,
       };
     } catch (error) {
+      if (error instanceof HttpException) {
+        throw error;
+      }
       throw new Error(`Error creating jenis orderan: ${error.message}`);
     }
   }

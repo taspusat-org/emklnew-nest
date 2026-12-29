@@ -362,9 +362,21 @@ export class PengeluaranemklgantungheaderService {
       .first();
     if (!existingData || existingData.posval === null) return 1;
 
+    // Nilai dibandingkan lewat subquery (bukan dikirim balik dari JS) supaya
+    // jam tidak bergeser zona waktu, dan id ikut dibandingkan karena findAll
+    // mengurutkan nilai kembar menurut id.
+    const nilaiBaris = () =>
+      this.baseQuery(trx).select({ v: orderCol }).where('u.id', id).limit(1);
+
     const resultposition = await this.baseQuery(trx)
       .count('* as posisi')
-      .where(orderCol, dir === 'desc' ? '>=' : '<=', existingData.posval)
+      .where((qb: any) =>
+        qb
+          .where(orderCol, dir === 'desc' ? '>' : '<', nilaiBaris())
+          .orWhere((q: any) =>
+            q.where(orderCol, '=', nilaiBaris()).andWhere('u.id', '<=', id),
+          ),
+      )
       .modify((qb: any) => this.applyFilters(qb, filters, search))
       .first();
 

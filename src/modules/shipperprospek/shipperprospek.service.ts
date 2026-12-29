@@ -4,6 +4,7 @@ import {
   Injectable,
   InternalServerErrorException,
   Logger,
+  NotFoundException,
 } from '@nestjs/common';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 import { RedisService } from 'src/common/redis/redis.service';
@@ -153,7 +154,11 @@ export class ShipperprospekService {
               `%${escapeLike(sanitizedValue)}%`,
             );
           } else {
-            query.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
+            query.orWhere(
+              `u.${field}`,
+              'ilike',
+              `%${escapeLike(sanitizedValue)}%`,
+            );
           }
         });
       });
@@ -176,7 +181,10 @@ export class ShipperprospekService {
           `%${escapeLike(sanitizedValue)}%`,
         ]);
       } else if (numberFields.includes(key)) {
-        qb.andWhereRaw('u.??::text ILIKE ?', [key, `%${escapeLike(sanitizedValue)}%`]);
+        qb.andWhereRaw('u.??::text ILIKE ?', [
+          key,
+          `%${escapeLike(sanitizedValue)}%`,
+        ]);
       } else if (key === 'statusaktif') {
         // Filter status aktif memakai id parameter (exact match) — nilainya
         // datang dari lookup, bukan ketikan bebas.
@@ -184,7 +192,11 @@ export class ShipperprospekService {
       } else if (lookupFields[key]) {
         // marketing & shipper induk difilter lewat teks: kolomnya di grid
         // menampilkan nama, jadi yang diketik user adalah nama.
-        qb.andWhere(`u.${lookupFields[key]}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
+        qb.andWhere(
+          `u.${lookupFields[key]}`,
+          'ilike',
+          `%${escapeLike(sanitizedValue)}%`,
+        );
       } else {
         qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
       }
@@ -786,7 +798,7 @@ export class ShipperprospekService {
       const existedData = await trx(this.tableName).where('id', id).first();
 
       if (!existedData) {
-        throw new Error('Shipper prospek not found');
+        throw new NotFoundException('DATA SHIPPER PROSPEK TIDAK DITEMUKAN.');
       }
 
       const {
@@ -884,6 +896,12 @@ export class ShipperprospekService {
 
   async delete(id: string, trx: any, modifiedby: string) {
     try {
+      // lockAndDestroy memulangkan `true` (bukan error) saat baris tidak ada.
+      const existing = await trx(this.tableName).where('id', id).first();
+      if (!existing) {
+        throw new NotFoundException('DATA SHIPPER PROSPEK TIDAK DITEMUKAN.');
+      }
+
       const deletedData = await this.utilsService.lockAndDestroy(
         id,
         this.tableName,

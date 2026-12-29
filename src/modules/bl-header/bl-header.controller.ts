@@ -194,10 +194,10 @@ export class BlHeaderController {
     try {
       const result = await this.blHeaderService.delete(id, trx, modifiedby);
 
-      trx.commit();
+      await trx.commit();
       return result;
     } catch (error) {
-      trx.rollback();
+      await trx.rollback();
       console.error('Error deleting bl header in controller:', error);
       if (error instanceof HttpException) throw error;
       throw new Error(
@@ -254,10 +254,10 @@ export class BlHeaderController {
         editedby,
         trx,
       );
-      trx.commit();
+      await trx.commit();
       return forceEdit;
     } catch (error) {
-      trx.rollback();
+      await trx.rollback();
       console.error('Error checking validation:', error);
       if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');

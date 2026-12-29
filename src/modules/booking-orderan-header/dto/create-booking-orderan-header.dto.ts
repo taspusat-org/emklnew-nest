@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { isRecordExist } from 'src/utils/utils.service';
+import { zodDateField } from 'src/utils/field-helpers';
 
 // ------------------------
 // 1. BASE FIELDS
@@ -9,44 +10,57 @@ const baseFields = {
   // tidak mengirimnya sama sekali (undefined tidak ikut ter-serialize ke JSON).
   nobukti: z.string().nullable().optional(),
 
-  tglbukti: z
-    .string({ message: 'TGL BUKTI WAJIB DIISI' })
-    .nonempty({ message: 'TGL BUKTI WAJIB DIISI' }),
+  tglbukti: zodDateField('TGL BUKTI', true),
 
   // id jenis orderan adalah id parameter (teks UUIDv7), bukan angka.
   jenisorder_id: z
     .string({
       required_error: 'JENIS ORDER WAJIB DIISI',
     })
-    .min(1, { message: 'JENIS ORDER WAJIB DIISI' }),
+    .min(1, { message: 'JENIS ORDER WAJIB DIISI' })
+    .refine(async (v) => await isRecordExist('id', v, 'parameter'), {
+      message: 'JENIS ORDER TIDAK VALID',
+    }),
   jenisorder_nama: z.string().nullable().optional(),
 
   container_id: z
     .string({
       required_error: 'CONTAINER WAJIB DIISI',
     })
-    .min(1, { message: 'CONTAINER WAJIB DIISI' }),
+    .min(1, { message: 'CONTAINER WAJIB DIISI' })
+    .refine(async (v) => await isRecordExist('id', v, 'container'), {
+      message: 'CONTAINER TIDAK VALID',
+    }),
   container_nama: z.string().nullable().optional(),
 
   shipper_id: z
     .string({
       required_error: 'SHIPPER WAJIB DIISI',
     })
-    .min(1, { message: 'SHIPPER WAJIB DIISI' }),
+    .min(1, { message: 'SHIPPER WAJIB DIISI' })
+    .refine(async (v) => await isRecordExist('id', v, 'shipper'), {
+      message: 'SHIPPER TIDAK VALID',
+    }),
   shipper_nama: z.string().nullable().optional(),
 
   tujuankapal_id: z
     .string({
       required_error: 'TUJUAN KAPAL WAJIB DIISI',
     })
-    .min(1, { message: 'TUJUAN KAPAL WAJIB DIISI' }),
+    .min(1, { message: 'TUJUAN KAPAL WAJIB DIISI' })
+    .refine(async (v) => await isRecordExist('id', v, 'tujuankapal'), {
+      message: 'TUJUAN KAPAL TIDAK VALID',
+    }),
   tujuankapal_nama: z.string().nullable().optional(),
 
   marketing_id: z
     .string({
       required_error: 'MARKETING WAJIB DIISI',
     })
-    .min(1, { message: 'MARKETING WAJIB DIISI' }),
+    .min(1, { message: 'MARKETING WAJIB DIISI' })
+    .refine(async (v) => await isRecordExist('id', v, 'marketing'), {
+      message: 'MARKETING TIDAK VALID',
+    }),
   marketing_nama: z.string().nullable().optional(),
 
   // keterangan: z

@@ -8,6 +8,7 @@ import { UpdateBlDetailDto } from './dto/update-bl-detail.dto';
 import { escapeLike, withUuidV7, UtilsService } from 'src/utils/utils.service';
 import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { BlDetailRincianService } from '../bl-detail-rincian/bl-detail-rincian.service';
+import { BlDetailRincianBiayaService } from '../bl-detail-rincian-biaya/bl-detail-rincian-biaya.service';
 import { FindAllParams } from 'src/common/interfaces/all.interface';
 
 @Injectable()
@@ -20,6 +21,7 @@ export class BlDetailService {
     private readonly utilsService: UtilsService,
     private readonly logTrailService: LogtrailService,
     private readonly blDetailRincianService: BlDetailRincianService,
+    private readonly blDetailRincianBiayaService: BlDetailRincianBiayaService,
   ) {}
 
   async create(details: any, id: any = 0, trx: any = null) {
@@ -72,30 +74,32 @@ export class BlDetailService {
         }
 
         // id kosong atau '0' = baris baru; pengirim antar-service memakai '0'.
+        let existingData: any = null;
         if (
           detailsWithoutRincian.id &&
           String(detailsWithoutRincian.id) !== '0'
         ) {
-          const existingData = await trx(this.tableName)
+          existingData = await trx(this.tableName)
             .where('id', detailsWithoutRincian.id)
             .first();
+        }
 
-          if (existingData) {
-            const createdAt = {
-              created_at: existingData.created_at,
-              updated_at: existingData.updated_at,
-            };
-            Object.assign(detailsWithoutRincian, createdAt);
+        if (existingData) {
+          const createdAt = {
+            created_at: existingData.created_at,
+            updated_at: existingData.updated_at,
+          };
+          Object.assign(detailsWithoutRincian, createdAt);
 
-            if (
-              this.utilsService.hasChanges(detailsWithoutRincian, existingData)
-            ) {
-              detailsWithoutRincian.updated_at = time;
-              isDataChanged = true;
-              detailsWithoutRincian.aksi = 'UPDATE';
-            }
+          if (
+            this.utilsService.hasChanges(detailsWithoutRincian, existingData)
+          ) {
+            detailsWithoutRincian.updated_at = time;
+            isDataChanged = true;
+            detailsWithoutRincian.aksi = 'UPDATE';
           }
         } else {
+          detailsWithoutRincian.id = '0';
           const newTimestamps = {
             // New record: Set timestamps
             created_at: time,
@@ -173,6 +177,7 @@ export class BlDetailService {
       const getDeleted = await trx(`${this.tableName} as u`)
         .leftJoin(`${tempTableName}`, 'u.id', `${tempTableName}.id`)
         .select(
+          'u.id',
           'u.nobukti',
           'u.bl_nobukti',
           'u.bl_id',
@@ -199,6 +204,29 @@ export class BlDetailService {
 
       const finalData = logData.concat(pushToLogWithAction);
 
+      // Rincian & biaya milik baris yang dibuang dihapus dulu: keduanya
+      // menunjuk bldetail.id, jadi menghapus induknya saja ditolak Postgres.
+      for (const dibuang of getDeleted) {
+        const modifiedby = details[0].modifiedby || 'unknown';
+        const rincianBiaya = await trx('bldetailrincianbiaya')
+          .select('id')
+          .where('bldetail_id', dibuang.id);
+        for (const biaya of rincianBiaya) {
+          await this.blDetailRincianBiayaService.delete(
+            biaya.id,
+            trx,
+            modifiedby,
+          );
+        }
+
+        const rincian = await trx('bldetailrincian')
+          .select('id')
+          .where('bldetail_id', dibuang.id);
+        for (const item of rincian) {
+          await this.blDetailRincianService.delete(item.id, trx, modifiedby);
+        }
+      }
+
       // DELETE baris yang sudah dibuang dari isian. BUKAN leftJoin+whereNull:
       // di Postgres knex menerjemahkan join-nya jadi USING, sehingga syaratnya
       // menjadi `t.id = tmp.id AND tmp.id IS NULL` — tidak pernah benar, jadi
@@ -219,7 +247,14 @@ export class BlDetailService {
       }
 
       // PROSES DETAIL RINCIAN, Gabungkan detail yang sudah ada dengan yang baru diinsert
-      const allDetails = [...(updatedData || []), ...(insertedData || [])];
+      // Urutan RETURNING tidak dijamin sama dengan urutan isian, jadi baris lama
+      // dicocokkan lewat id supaya rincian tidak menempel ke detail lain.
+      const barisBaru = [...(insertedData || [])];
+      const allDetails = mainDataToInsert.map((item) =>
+        String(item.id) === '0'
+          ? barisBaru.shift()
+          : updatedData.find((row: any) => row.id === item.id),
+      );
 
       for (let i = 0; i < allRincian.length; i++) {
         // Map rincian dengan ID detail yang benar

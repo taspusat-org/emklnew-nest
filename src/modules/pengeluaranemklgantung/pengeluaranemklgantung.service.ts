@@ -70,14 +70,10 @@ export class PengeluaranemklgantungService {
             // jadi diam-diam tidak punya syarat apa pun lalu balas 0 baris.
             query.orWhereRaw(
               "to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?",
-              [field, `%${escapeLike(sanitizedValue)}%`],
+              [field, `%${sanitizedValue}%`],
             );
           } else {
-            query.orWhere(
-              `jo.${field}`,
-              'ilike',
-              `%${escapeLike(sanitizedValue)}%`,
-            );
+            query.orWhere(`jo.${field}`, 'ilike', `%${sanitizedValue}%`);
           }
         });
       });
@@ -92,11 +88,11 @@ export class PengeluaranemklgantungService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("to_char(jo.??, 'DD-MM-YYYY HH24:MI:SS') ilike ?", [
           key,
-          `%${escapeLike(sanitizedValue)}%`,
+          `%${sanitizedValue}%`,
         ]);
       } else {
         // ✅ prefix jo. agar konsisten dengan alias view
-        qb.andWhere(`jo.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
+        qb.andWhere(`jo.${key}`, 'ilike', `%${sanitizedValue}%`);
       }
     });
   }
@@ -113,6 +109,39 @@ export class PengeluaranemklgantungService {
       created_at: dto.created_at || this.utilsService.getTime(),
       updated_at: dto.updated_at || this.utilsService.getTime(),
     };
+  }
+
+  /**
+   * Predikat "baris ini dan semua yang ada DI ATASNYA" untuk menghitung posisi.
+   *
+   * Harus mencerminkan urutan findAll PERSIS, termasuk tiebreaker `id`:
+   * membandingkan kolom urut saja menaruh baris di UJUNG blok kembarnya —
+   * sorotan setelah simpan lalu meleset sejauh jumlah kembarannya.
+   *
+   * NULL ikut aturan PostgreSQL: ASC menaruhnya paling bawah, DESC paling atas.
+   * Disalin dari jenisorderan.
+   */
+  private posisiPredikat(
+    qb: any,
+    col: string,
+    dir: 'asc' | 'desc',
+    baris: Record<string, any>,
+  ): void {
+    const nilai = baris[col];
+    const sebelum = dir === 'desc' ? '>' : '<';
+
+    if (nilai === null || nilai === undefined) {
+      if (dir === 'asc') qb.whereNotNull(col);
+      qb.orWhere((q: any) =>
+        q.whereNull(col).andWhere('jo.id', '<=', baris.id),
+      );
+      return;
+    }
+
+    qb.where(col, sebelum, nilai).orWhere((q: any) =>
+      q.where(col, '=', nilai).andWhere('jo.id', '<=', baris.id),
+    );
+    if (dir === 'desc') qb.orWhereNull(col);
   }
 
   private resolvePositionOrder(
@@ -182,7 +211,7 @@ export class PengeluaranemklgantungService {
         );
         const resultposition = await trx(`${this.viewName} as jo`)
           .count('* as posisi')
-          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
+          .where((qb) => this.posisiPredikat(qb, posCol, posDir, existingData))
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 
@@ -464,7 +493,7 @@ export class PengeluaranemklgantungService {
         );
         const resultposition = await trx(`${this.viewName} as jo`)
           .count('* as posisi')
-          .where(posCol, posDir === 'desc' ? '>=' : '<=', existingData[posCol])
+          .where((qb) => this.posisiPredikat(qb, posCol, posDir, existingData))
           .modify((qb) => this.applyFilters(qb, filters, search))
           .first();
 

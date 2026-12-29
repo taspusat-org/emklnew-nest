@@ -226,10 +226,10 @@ export class JenisprosesfeeController {
         editedby,
         trx,
       );
-      trx.commit();
+      await trx.commit();
       return forceEdit;
     } catch (error) {
-      trx.rollback();
+      await trx.rollback();
       console.error('Error checking validation:', error);
       if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');

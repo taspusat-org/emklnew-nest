@@ -45,21 +45,19 @@ export class PengeluaranemklgantungdetailService {
 
     for (const data of details) {
       data.nominal = this.toNumeric(data.nominal);
-      const isNew = !data.id || String(data.id) === '0';
+      // id yang tidak ada di tabel ikut jadi baris baru, supaya header tidak
+      // tersimpan tanpa detail.
+      let existingData: any = null;
+      if (data.id && String(data.id) !== '0') {
+        existingData = await trx(this.tableName).where('id', data.id).first();
+      }
 
-      if (!isNew) {
-        const existingData = await trx(this.tableName)
-          .where('id', data.id)
-          .first();
-        if (existingData) {
-          data.created_at = existingData.created_at;
-          data.updated_at = existingData.updated_at;
-          if (this.utilsService.hasChanges(data, existingData)) {
-            data.updated_at = time;
-            data.aksi = 'UPDATE';
-          } else {
-            data.aksi = 'NO UPDATE';
-          }
+      if (existingData) {
+        data.created_at = existingData.created_at;
+        data.updated_at = existingData.updated_at;
+        if (this.utilsService.hasChanges(data, existingData)) {
+          data.updated_at = time;
+          data.aksi = 'UPDATE';
         } else {
           data.aksi = 'NO UPDATE';
         }
