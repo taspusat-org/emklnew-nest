@@ -17,6 +17,10 @@ import {
 } from './report-job.store';
 import { DESIGNER_ENABLED, textMrtNameFor } from './report-job.service';
 import { AuthGuard } from '../../modules/auth/auth.guard';
+import { SetRequestTimeout } from '../decorators/set-timeout.decorator';
+
+/** PDF job text mode dirender DI DALAM request unduhan, jadi batasnya longgar. */
+const BATAS_UNDUH_MS = 5 * 60 * 1000;
 
 /**
  * Job masih dibutuhkan sesudah PDF utamanya diunduh?
@@ -68,16 +72,18 @@ export class ReportController {
 
   /**
    * `artifact` kosong = PDF utama (perilaku lama, dipakai semua modul).
-   * 'text-pdf' / 'text' hanya ada di job yang modulnya punya template TEXT.
+   * 'text' hanya ada di job yang modulnya punya template TEXT; di job itu PDF
+   * utamanya baru dirender di sini, saat pertama kali diunduh.
    */
   // Dua path eksplisit, bukan ':artifact?' — path-to-regexp v8 (dipakai
   // @nestjs/swagger di repo ini) menolak penanda opsional itu saat start.
+  @SetRequestTimeout(BATAS_UNDUH_MS)
   @Get(['download/:jobId', 'download/:jobId/:artifact'])
-  download(
+  async download(
     @Param('jobId') jobId: string,
     @Param('artifact') artifact: string | undefined,
     @Res() res: Response,
-  ): void {
+  ): Promise<void> {
     const job = this.jobStore.get(jobId);
 
     if (!job) {
@@ -165,11 +171,12 @@ export class ReportController {
       return;
     }
 
-    res.set({ ...headers, 'Content-Length': job.buffer!.length });
-    res.status(HttpStatus.OK).send(job.buffer);
+    const buffer = job.buffer ?? (await job.renderPdf!());
+    res.set({ ...headers, 'Content-Length': buffer.length });
+    res.status(HttpStatus.OK).send(buffer);
 
     this.logger.log(
-      `[download] job ${jobId} terkirim (${job.buffer!.length} bytes)`,
+      `[download] job ${jobId} terkirim (${buffer.length} bytes)`,
     );
     if (!masihDipakai(job)) this.jobStore.delete(jobId);
   }

@@ -32,6 +32,11 @@ export interface ReportJob {
   filename?: string;
   error?: string;
   createdAt: Date;
+  /**
+   * PDF grafis yang belum dirender, hanya di job text mode: `buffer`-nya
+   * kosong dan PDF baru dibuat saat diunduh. Aman dipanggil berkali-kali.
+   */
+  renderPdf?: () => Promise<Buffer>;
   /** Kosong untuk job biasa; terisi hanya kalau modulnya punya template TEXT. */
   artifacts?: Partial<Record<ReportArtifactName, ReportArtifact>>;
   /**

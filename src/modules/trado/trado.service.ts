@@ -83,21 +83,13 @@ export class TradoService {
           if (dateFields.includes(field)) {
             query.orWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
               field,
-              `%${escapeLike(sanitizedValue)}%`,
+              `%${sanitizedValue}%`,
             ]);
           } else if (field === 'statusaktif') {
             // Cari berdasarkan teks status aktif, bukan id UUID.
-            query.orWhere(
-              'u.statusaktif_text',
-              'ilike',
-              `%${escapeLike(sanitizedValue)}%`,
-            );
+            query.orWhere('u.statusaktif_text', 'ilike', `%${sanitizedValue}%`);
           } else {
-            query.orWhere(
-              `u.${field}`,
-              'ilike',
-              `%${escapeLike(sanitizedValue)}%`,
-            );
+            query.orWhere(`u.${field}`, 'ilike', `%${sanitizedValue}%`);
           }
         });
       });
@@ -112,14 +104,14 @@ export class TradoService {
       if (dateFields.includes(key)) {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') ILIKE ?", [
           key,
-          `%${escapeLike(sanitizedValue)}%`,
+          `%${sanitizedValue}%`,
         ]);
       } else if (key === 'statusaktif') {
         // Filter status aktif memakai id parameter (exact match, bukan ILIKE,
         // jadi pakai nilai mentah tanpa escape).
         qb.andWhere('u.statusaktif', String(rawValue));
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(sanitizedValue)}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${sanitizedValue}%`);
       }
     });
   }

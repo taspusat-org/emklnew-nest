@@ -274,33 +274,21 @@ export class BlHeaderService {
         searchFields.forEach((field) => {
           if (field === 'tglbukti' || field === 'tglberangkat') {
             inner.orWhereRaw(`TO_CHAR(u.${field}, 'DD-MM-YYYY') ilike ?`, [
-              `%${escapeLike(sanitized)}%`,
+              `%${sanitized}%`,
             ]);
           } else if (field === 'created_at' || field === 'updated_at') {
             inner.orWhereRaw(
               `TO_CHAR(u.${field}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`,
-              [`%${escapeLike(sanitized)}%`],
+              [`%${sanitized}%`],
             );
           } else if (field === 'pelayaran_text') {
-            inner.orWhere(
-              'u.pelayaran_nama',
-              'ilike',
-              `%${escapeLike(sanitized)}%`,
-            );
+            inner.orWhere('u.pelayaran_nama', 'ilike', `%${sanitized}%`);
           } else if (field === 'kapal_text') {
-            inner.orWhere(
-              'u.kapal_nama',
-              'ilike',
-              `%${escapeLike(sanitized)}%`,
-            );
+            inner.orWhere('u.kapal_nama', 'ilike', `%${sanitized}%`);
           } else if (field === 'tujuankapal_text') {
-            inner.orWhere(
-              'u.tujuankapal_nama',
-              'ilike',
-              `%${escapeLike(sanitized)}%`,
-            );
+            inner.orWhere('u.tujuankapal_nama', 'ilike', `%${sanitized}%`);
           } else {
-            inner.orWhere(`u.${field}`, 'ilike', `%${escapeLike(sanitized)}%`);
+            inner.orWhere(`u.${field}`, 'ilike', `%${sanitized}%`);
           }
         });
       });
@@ -314,20 +302,20 @@ export class BlHeaderService {
       const value = escapeLike(String(rawValue));
       if (key === 'tglbukti' || key === 'tglberangkat') {
         qb.andWhereRaw(`TO_CHAR(u.${key}, 'DD-MM-YYYY') ilike ?`, [
-          `%${escapeLike(value)}%`,
+          `%${value}%`,
         ]);
       } else if (key === 'created_at' || key === 'updated_at') {
         qb.andWhereRaw(`TO_CHAR(u.${key}, 'DD-MM-YYYY HH24:MI:SS') ilike ?`, [
-          `%${escapeLike(value)}%`,
+          `%${value}%`,
         ]);
       } else if (key === 'pelayaran_text') {
-        qb.andWhere('u.pelayaran_nama', 'ilike', `%${escapeLike(value)}%`);
+        qb.andWhere('u.pelayaran_nama', 'ilike', `%${value}%`);
       } else if (key === 'kapal_text') {
-        qb.andWhere('u.kapal_nama', 'ilike', `%${escapeLike(value)}%`);
+        qb.andWhere('u.kapal_nama', 'ilike', `%${value}%`);
       } else if (key === 'tujuankapal_text') {
-        qb.andWhere('u.tujuankapal_nama', 'ilike', `%${escapeLike(value)}%`);
+        qb.andWhere('u.tujuankapal_nama', 'ilike', `%${value}%`);
       } else {
-        qb.andWhere(`u.${key}`, 'ilike', `%${escapeLike(value)}%`);
+        qb.andWhere(`u.${key}`, 'ilike', `%${value}%`);
       }
     });
   }
@@ -372,9 +360,21 @@ export class BlHeaderService {
       .first();
     if (!existingData || existingData.posval === null) return 1;
 
+    // Nilai dibandingkan lewat subquery (bukan dikirim balik dari JS) supaya
+    // jam tidak bergeser zona waktu, dan id ikut dibandingkan karena findAll
+    // mengurutkan nilai kembar menurut id.
+    const nilaiBaris = () =>
+      this.baseQuery(trx).select({ v: orderCol }).where('u.id', id).limit(1);
+
     const resultposition = await this.baseQuery(trx)
       .count('* as posisi')
-      .where(orderCol, dir === 'desc' ? '>=' : '<=', existingData.posval)
+      .where((qb: any) =>
+        qb
+          .where(orderCol, dir === 'desc' ? '>' : '<', nilaiBaris())
+          .orWhere((q: any) =>
+            q.where(orderCol, '=', nilaiBaris()).andWhere('u.id', '<=', id),
+          ),
+      )
       .modify((qb: any) => this.applyFilters(qb, filters, search))
       .first();
 

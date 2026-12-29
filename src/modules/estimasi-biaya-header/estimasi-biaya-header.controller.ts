@@ -271,10 +271,10 @@ export class EstimasiBiayaHeaderController {
         modifiedby,
       );
 
-      trx.commit();
+      await trx.commit();
       return result;
     } catch (error) {
-      trx.rollback();
+      await trx.rollback();
       console.error(
         'Error deleting estimasi biaya header in controller:',
         error,
@@ -300,10 +300,10 @@ export class EstimasiBiayaHeaderController {
         editedby,
         trx,
       );
-      trx.commit();
+      await trx.commit();
       return forceEdit;
     } catch (error) {
-      trx.rollback();
+      await trx.rollback();
       console.error('Error checking validation:', error);
       if (error instanceof HttpException) throw error;
       throw new InternalServerErrorException('Failed to check validation');

@@ -94,6 +94,25 @@ export class ReportJobService {
     return ticker;
   }
 
+  /**
+   * PDF grafis yang dirender saat pertama kali diminta. Promise-nya disimpan
+   * supaya unduhan berulang tidak merender ulang; kalau gagal, permintaan
+   * berikutnya boleh mencoba lagi.
+   */
+  private tundaPdf(
+    tables: Record<string, any[]>,
+    mrtName: string,
+  ): () => Promise<Buffer> {
+    let hasil: Promise<Buffer> | undefined;
+    return () => {
+      hasil ??= this.reportPdf.generatePdf(tables, mrtName).catch((err) => {
+        hasil = undefined;
+        throw err;
+      });
+      return hasil;
+    };
+  }
+
   private failJob(jobId: string, step: string, error: string): void {
     this.jobStore.set(jobId, {
       status: 'error',
@@ -172,7 +191,7 @@ export class ReportJobService {
       return;
     }
 
-    // ── Tahap 2: render PDF ────────────────────────────────────────────────
+    // ── Tahap 2: render text mode, atau PDF kalau tidak ada text mode ──────
     this.gateway.emitProgress(jobId, {
       step: 'Data diterima, memuat template laporan...',
       percent: 40,
@@ -187,18 +206,10 @@ export class ReportJobService {
     );
 
     try {
-      let pdfBuffer: Buffer;
-      try {
-        // `tables` sudah berbentuk objek bernama di atas, jadi tableName
-        // tidak perlu diteruskan lagi.
-        pdfBuffer = await this.reportPdf.generatePdf(tables, options.mrtName);
-      } finally {
-        clearInterval(pdfTicker);
-      }
-
-      // Text mode: kalau template <nama>TEXT.mrt ada, render juga jadi PDF
-      // pratinjau + byte ESC/P. Kegagalannya TIDAK membatalkan laporan —
-      // PDF grafisnya tetap tampil, cuma tab Text Mode yang tidak muncul.
+      // Text mode: kalau template <nama>TEXT.mrt ada, cukup itu yang dirender.
+      // Tab Text yang pertama tampil, jadi PDF grafisnya ditunda sampai tab
+      // Grafis dibuka. Kegagalannya TIDAK membatalkan laporan — PDF grafisnya
+      // langsung dirender, cuma tab Text Mode yang tidak muncul.
       const textMrt = textMrtNameFor(options.mrtName);
       let artifacts: ReportJob['artifacts'];
       let paper: { widthMm: number; heightMm: number } | null = null;
@@ -237,10 +248,19 @@ export class ReportJobService {
         }
       }
 
+      // `tables` sudah berbentuk objek bernama di atas, jadi tableName
+      // tidak perlu diteruskan lagi.
+      const pdfBuffer = artifacts
+        ? undefined
+        : await this.reportPdf.generatePdf(tables, options.mrtName);
+
       const job: ReportJob = {
         status: 'done',
         kind: 'pdf',
         buffer: pdfBuffer,
+        renderPdf: artifacts
+          ? this.tundaPdf(tables, options.mrtName)
+          : undefined,
         filename,
         createdAt: new Date(),
         artifacts,
@@ -256,9 +276,9 @@ export class ReportJobService {
       this.jobStore.set(jobId, job);
 
       this.logger.log(
-        `[run] DONE → jobId=${jobId}, size=${pdfBuffer.length} bytes, totalDuration=${
-          Date.now() - startedAt
-        }ms`,
+        `[run] DONE → jobId=${jobId}, pdf=${
+          pdfBuffer ? `${pdfBuffer.length} bytes` : 'ditunda'
+        }, totalDuration=${Date.now() - startedAt}ms`,
       );
 
       this.gateway.emitProgress(jobId, {
@@ -281,6 +301,8 @@ export class ReportJobService {
         'Gagal generate PDF.',
         err?.response?.message ?? err.message ?? 'Unknown error',
       );
+    } finally {
+      clearInterval(pdfTicker);
     }
   }
 }

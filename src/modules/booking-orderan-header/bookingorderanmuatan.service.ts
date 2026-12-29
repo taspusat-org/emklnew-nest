@@ -176,6 +176,9 @@ export class BookingOrderanMuatanService {
         newItem,
       };
     } catch (error) {
+      if (error instanceof HttpException) {
+        throw error;
+      }
       throw new Error(
         `Error creating booking orderan muatan: ${error.message}`,
       );

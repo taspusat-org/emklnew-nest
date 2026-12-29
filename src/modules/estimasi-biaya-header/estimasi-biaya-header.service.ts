@@ -326,23 +326,20 @@ export class EstimasiBiayaHeaderService {
         searchFields.forEach((field) => {
           const alias = this.SEARCH_ALIAS[field];
           if (alias) {
-            query.orWhere(alias, 'ilike', `%${escapeLike(sanitized)}%`);
+            query.orWhere(alias, 'ilike', `%${sanitized}%`);
           } else if (field === 'tglbukti') {
             query.orWhereRaw(`TO_CHAR(u.${field}, 'DD-MM-YYYY') LIKE ?`, [
-              `%${escapeLike(sanitized)}%`,
+              `%${sanitized}%`,
             ]);
           } else if (field === 'created_at' || field === 'updated_at') {
             query.orWhereRaw(
               `TO_CHAR(u.${field}, 'DD-MM-YYYY HH24:MI:SS') LIKE ?`,
-              [`%${escapeLike(sanitized)}%`],
+              [`%${sanitized}%`],
             );
           } else {
             // Kolom non-teks (u.nominal = numeric) menolak ilike dan
             // menggagalkan SELURUH pencarian, bukan cuma kolom itu.
-            query.orWhereRaw('u.??::text ilike ?', [
-              field,
-              `%${escapeLike(sanitized)}%`,
-            ]);
+            query.orWhereRaw('u.??::text ilike ?', [field, `%${sanitized}%`]);
           }
         });
       });
@@ -359,22 +356,19 @@ export class EstimasiBiayaHeaderService {
       if (key === 'created_at' || key === 'updated_at') {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY HH24:MI:SS') LIKE ?", [
           key,
-          `%${escapeLike(sanitizedValue)}%`,
+          `%${sanitizedValue}%`,
         ]);
       } else if (key === 'tglbukti') {
         qb.andWhereRaw("TO_CHAR(u.??, 'DD-MM-YYYY') LIKE ?", [
           key,
-          `%${escapeLike(sanitizedValue)}%`,
+          `%${sanitizedValue}%`,
         ]);
       } else if (key === 'statusppn_text') {
         qb.andWhere('u.statusppn', '=', nilaiMentah);
       } else if (alias) {
-        qb.andWhere(alias, 'ilike', `%${escapeLike(sanitizedValue)}%`);
+        qb.andWhere(alias, 'ilike', `%${sanitizedValue}%`);
       } else {
-        qb.andWhereRaw('u.??::text ilike ?', [
-          key,
-          `%${escapeLike(sanitizedValue)}%`,
-        ]);
+        qb.andWhereRaw('u.??::text ilike ?', [key, `%${sanitizedValue}%`]);
       }
     });
   }
@@ -418,9 +412,24 @@ export class EstimasiBiayaHeaderService {
       .first();
     if (!existingData || existingData.posval === null) return 1;
 
+    // Nilai dibandingkan lewat subquery (bukan dikirim balik dari JS) supaya
+    // jam tidak bergeser zona waktu, dan id ikut dibandingkan karena findAll
+    // mengurutkan nilai kembar menurut id.
+    const nilaiBaris = () =>
+      trx(`${this.viewName} as u`)
+        .select({ v: orderCol })
+        .where('u.id', id)
+        .limit(1);
+
     const resultposition = await trx(`${this.viewName} as u`)
       .count('* as posisi')
-      .where(orderCol, dir === 'desc' ? '>=' : '<=', existingData.posval)
+      .where((qb: any) =>
+        qb
+          .where(orderCol, dir === 'desc' ? '>' : '<', nilaiBaris())
+          .orWhere((q: any) =>
+            q.where(orderCol, '=', nilaiBaris()).andWhere('u.id', '<=', id),
+          ),
+      )
       .modify((qb: any) => this.applyDateRange(qb, filters))
       .modify((qb: any) => this.applyFilters(qb, filters, search))
       .first();
@@ -478,8 +487,9 @@ export class EstimasiBiayaHeaderService {
       return;
     }
 
-    const alias = this.SEARCH_ALIAS[sortBy];
-    query.orderBy(alias ?? sortBy, dir);
+    // Wajib berprefiks: `ORDER BY tglbukti` tanpa u. jatuh ke alias TO_CHAR
+    // di SELECT, jadi tanggal terurut sebagai teks DD-MM-YYYY.
+    query.orderBy(this.SEARCH_ALIAS[sortBy] ?? `u.${sortBy}`, dir);
   }
 
   private readonly EXPORT_COLUMNS = [

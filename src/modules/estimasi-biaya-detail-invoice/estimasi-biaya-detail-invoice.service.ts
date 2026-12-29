@@ -75,26 +75,27 @@ export class EstimasiBiayaDetailInvoiceService {
         // (case-sensitive) sehingga lookup-by-id gagal.
 
         // id kosong atau '0' = baris baru; pengirim antar-service memakai '0'.
+        let existingData: any = null;
         if (data.id && String(data.id) !== '0') {
-          const existingData = await trx(this.tableName)
-            .where('id', data.id)
-            .first();
+          existingData = await trx(this.tableName).where('id', data.id).first();
+        }
 
-          if (existingData) {
-            const createdAt = {
-              created_at: existingData.created_at,
-              updated_at: existingData.updated_at,
-            };
-            Object.assign(data, createdAt);
+        if (existingData) {
+          const createdAt = {
+            created_at: existingData.created_at,
+            updated_at: existingData.updated_at,
+          };
+          Object.assign(data, createdAt);
 
-            if (this.utilsService.hasChanges(data, existingData)) {
-              data.updated_at = time;
-              isDataChanged = true;
-              data.aksi = 'UPDATE';
-            }
+          if (this.utilsService.hasChanges(data, existingData)) {
+            data.updated_at = time;
+            isDataChanged = true;
+            data.aksi = 'UPDATE';
           }
         } else {
-          // New record: Set timestamps
+          // id yang tidak ada di tabel ikut jadi baris baru, supaya header
+          // tidak tersimpan tanpa detail.
+          data.id = '0';
           const newTimestamps = {
             created_at: time,
             updated_at: time,

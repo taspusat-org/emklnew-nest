@@ -5,6 +5,7 @@ import {
   InternalServerErrorException,
   OnModuleInit,
   BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { CreatePenerimaanemklheaderDto } from './dto/create-penerimaanemklheader.dto';
@@ -116,6 +117,11 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         )
         .where('id', data.format)
         .first();
+      if (!parameter) {
+        throw new BadRequestException([
+          { path: ['format'], message: 'FORMAT tidak valid' },
+        ]);
+      }
       if (data.coaproses) {
         const penerimaanemklformat = await trx('penerimaanemkl')
           .where('coaproses', data.coaproses)
@@ -143,6 +149,11 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         .returning('*');
 
       if (!data.coaproses) {
+        const coakredit = await this.resolveCoaKredit(
+          trx,
+          data.format,
+          data.coakredit,
+        );
         const requestPenerimaan = {
           tglbukti: insertData.tglbukti,
           keterangan: insertData.keterangan,
@@ -158,7 +169,7 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         const penerimaanDetails = data.details.map((detail: any) => {
           return {
             ...detail,
-            coa: data.coakredit,
+            coa: coakredit,
             penerimaanemklheader_nobukti: nomorBukti,
             modifiedby: data.modifiedby,
           };
@@ -194,7 +205,9 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           return {
             ...rest,
             nobukti: nomorBukti, // Inject nobukti into each detail
-            pengeluaranemkl_nobukti: nobukti ?? detail.pengeluaranemkl_nobukti,
+            // Baris dari form membawa nobukti pinjaman; baris dari API detail
+            // membawa nobukti header ini, jadi kolom aslinya didahulukan.
+            pengeluaranemkl_nobukti: detail.pengeluaranemkl_nobukti || nobukti,
             modifiedby: insertData.modifiedby,
           };
         });
@@ -233,9 +246,38 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         dataIndex,
       };
     } catch (error) {
-      console.log(error);
-      throw new Error(`Error: ${error}`);
+      if (error instanceof HttpException) {
+        throw error;
+      }
+      console.error(error);
+      throw new InternalServerErrorException(
+        'TERJADI KESALAHAN PADA SISTEM. SILAKAN COBA LAGI ATAU HUBUNGI ADMINISTRATOR.',
+      );
     }
+  }
+
+  // coakredit hanya dikirim form saat lookup PENERIMAAN EMKL dipilih; form Edit
+  // tidak mengirimnya, dan detail penerimaan induk jadi tersimpan tanpa COA.
+  private async resolveCoaKredit(
+    trx: any,
+    format: string,
+    coakredit?: string | null,
+  ): Promise<string> {
+    if (coakredit) return coakredit;
+
+    const penerimaanemkl = await trx('penerimaanemkl')
+      .select('coakredit')
+      .where('format', format)
+      .first();
+    if (!penerimaanemkl?.coakredit) {
+      throw new BadRequestException([
+        {
+          path: ['format'],
+          message: 'COA KREDIT PENERIMAAN EMKL INI BELUM DIATUR',
+        },
+      ]);
+    }
+    return penerimaanemkl.coakredit;
   }
 
   // ─── Query dasar ───────────────────────────────────────────────────────────
@@ -410,9 +452,21 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       .first();
     if (!existingData || existingData.posval === null) return 1;
 
+    // Nilai dibandingkan lewat subquery (bukan dikirim balik dari JS) supaya
+    // jam tidak bergeser zona waktu, dan id ikut dibandingkan karena findAll
+    // mengurutkan nilai kembar menurut id.
+    const nilaiBaris = () =>
+      this.baseQuery(trx).select({ v: orderCol }).where('u.id', id).limit(1);
+
     const resultposition = await this.baseQuery(trx)
       .count('* as posisi')
-      .where(orderCol, dir === 'desc' ? '>=' : '<=', existingData.posval)
+      .where((qb: any) =>
+        qb
+          .where(orderCol, dir === 'desc' ? '>' : '<', nilaiBaris())
+          .orWhere((q: any) =>
+            q.where(orderCol, '=', nilaiBaris()).andWhere('u.id', '<=', id),
+          ),
+      )
       .modify((qb: any) => this.applyFilters(qb, filters, search))
       .first();
 
@@ -754,6 +808,11 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       ); // Fungsi untuk format
 
       const existingData = await trx(this.tableName).where('id', id).first();
+      if (!existingData) {
+        throw new NotFoundException(
+          'DATA PENERIMAAN EMKL HEADER TIDAK DITEMUKAN.',
+        );
+      }
       const penerimaanData = await trx('penerimaanheader')
         .where('nobukti', existingData.penerimaan_nobukti)
         .first();
@@ -772,29 +831,37 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         modifiedby: insertData.modifiedby,
       };
 
-      const penerimaanDetails = details.map((detail: any) => {
-        const { id, ...rest } = detail;
-        return {
-          ...rest,
-          id: '0',
-          coa: coakredit,
-          // FK-nya ke penerimaanemklheader(nobukti): yang benar nobukti header
-          // INI, bukan nobukti penerimaan induk.
-          penerimaanemklheader_nobukti: existingData.nobukti,
-          nobukti: penerimaanNobuktiLama,
-          modifiedby: data.modifiedby,
-        };
-      });
+      // Jenis PROSES tidak punya penerimaan induk, jadi tidak ada yang diubah.
+      if (penerimaanData) {
+        const coaKreditDetail = await this.resolveCoaKredit(
+          trx,
+          existingData.statusformat,
+          coakredit,
+        );
+        const penerimaanDetails = details.map((detail: any) => {
+          const { id, ...rest } = detail;
+          return {
+            ...rest,
+            id: '0',
+            coa: coaKreditDetail,
+            // FK-nya ke penerimaanemklheader(nobukti): yang benar nobukti header
+            // INI, bukan nobukti penerimaan induk.
+            penerimaanemklheader_nobukti: existingData.nobukti,
+            nobukti: penerimaanNobuktiLama,
+            modifiedby: data.modifiedby,
+          };
+        });
 
-      const payloadPenerimaan = {
-        ...requestPenerimaan,
-        details: penerimaanDetails,
-      };
-      const penerimaanResult = await this.penerimaanheaderService.update(
-        penerimaanData.id,
-        payloadPenerimaan,
-        trx,
-      );
+        const payloadPenerimaan = {
+          ...requestPenerimaan,
+          details: penerimaanDetails,
+        };
+        await this.penerimaanheaderService.update(
+          penerimaanData.id,
+          payloadPenerimaan,
+          trx,
+        );
+      }
       if (hasChanges) {
         insertData.updated_at = this.utilsService.getTime();
 
@@ -811,7 +878,11 @@ export class PenerimaanemklheaderService implements OnModuleInit {
             // detail, sehingga id dan jejaknya hilang.
             id: detail.id ?? '0',
             nobukti: existingData.nobukti,
-            pengeluaranemkl_nobukti: nobukti ?? detail.pengeluaranemkl_nobukti,
+            // Baris dari form membawa nobukti pinjaman; baris dari API detail
+            // membawa nobukti header ini, jadi kolom aslinya didahulukan.
+            pengeluaranemkl_nobukti:
+              detail.pengeluaranemkl_nobukti ||
+              (nobukti !== existingData.nobukti ? nobukti : undefined),
             modifiedby: insertData.modifiedby,
           };
         });
@@ -857,8 +928,13 @@ export class PenerimaanemklheaderService implements OnModuleInit {
         dataIndex,
       };
     } catch (error) {
-      console.log(error);
-      throw new Error(`Error: ${error}`);
+      if (error instanceof HttpException) {
+        throw error;
+      }
+      console.error(error);
+      throw new InternalServerErrorException(
+        'TERJADI KESALAHAN PADA SISTEM. SILAKAN COBA LAGI ATAU HUBUNGI ADMINISTRATOR.',
+      );
     }
   }
 
