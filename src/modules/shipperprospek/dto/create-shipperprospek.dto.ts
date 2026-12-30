@@ -34,7 +34,13 @@ const baseFields = {
     .max(255, { message: 'KODEPROSPEK MAKSIMAL 255 KARAKTER' })
     .nullable()
     .optional(),
-  parentshipper_id: z.string().nullable().optional(),
+  parentshipper_id: z
+    .string()
+    .nullable()
+    .optional()
+    .refine(async (v) => !v || (await isRecordExist('id', v, 'shipper')), {
+      message: 'PARENTSHIPPER_ID TIDAK VALID',
+    }),
   namashipper: z
     .string()
     .trim()

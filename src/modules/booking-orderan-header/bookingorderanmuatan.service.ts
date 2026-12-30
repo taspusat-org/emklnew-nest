@@ -12,6 +12,8 @@ import { LocksService } from '../locks/locks.service';
 import {
   withUuidV7,
   formatDateToSQL,
+  calculateItemIndex,
+  getFetchedPages,
   tandatanya,
   UtilsService,
   escapeLike,
@@ -22,6 +24,7 @@ import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { dbMssql } from 'src/common/utils/db';
 import { StatuspendukungService } from '../statuspendukung/statuspendukung.service';
+import { RedisService } from 'src/common/redis/redis.service';
 
 function parseNominal(value: any): number | null {
   if (value === null || value === undefined || value === '') {
@@ -39,6 +42,9 @@ function parseNominal(value: any): number | null {
   const parsed = parseFloat(cleanValue);
   return isNaN(parsed) ? null : parsed;
 }
+
+const emptyToNull = (value: any) =>
+  typeof value === 'string' && value.trim() === '' ? null : (value ?? null);
 
 @Injectable()
 export class BookingOrderanMuatanService {
@@ -67,7 +73,17 @@ export class BookingOrderanMuatanService {
     'gandengan',
   ];
 
+  // LookUp yang dikosongkan mengirim '', padahal kolom relasi harus NULL.
+  private readonly kolomRelasiOpsional = [
+    'schedule_id',
+    'pelayarancontainer_id',
+    'lokasistuffing',
+    'emkl_id',
+    'daftarbl_id',
+  ];
+
   constructor(
+    private readonly redisService: RedisService,
     private readonly utilsService: UtilsService,
     private readonly locksService: LocksService,
     private readonly globalService: GlobalService,
@@ -124,6 +140,11 @@ export class BookingOrderanMuatanService {
       this.kolomHurufBesar.forEach((field) => {
         if (typeof insertData[field] === 'string') {
           insertData[field] = insertData[field].toUpperCase();
+        }
+      });
+      this.kolomRelasiOpsional.forEach((field) => {
+        if (field in insertData) {
+          insertData[field] = emptyToNull(insertData[field]);
         }
       });
 
@@ -579,6 +600,7 @@ export class BookingOrderanMuatanService {
     const peta: Record<string, string> = {
       tglbukti: 'u.header_tglbukti',
       jenisorder_text: 'u.jenisorder_nama',
+      jenisorder_id: 'u.jenisorder_nama',
       container_text: 'u.container_nama',
       shipper_text: 'u.shipper_nama',
       tujuankapal_text: 'u.tujuankapal_nama',
@@ -711,36 +733,30 @@ export class BookingOrderanMuatanService {
   }
 
   /**
-   * Halaman + index baris hasil simpan, untuk memposisikan ulang kursor grid.
-   * Bentuknya sama dengan bl-header: `{ pageNumber, dataIndex }` saja.
-   *
-   * `dataIndex` adalah index ABSOLUT 0-based di SELURUH daftar terfilter, bukan
-   * index di dalam window. Grid yang menghitung sendiri posisi di window-nya
-   * (`dataIndex - (logicalStartPage - 1) * limit`), lalu memuat ulang window
-   * itu lewat resetBufferingCache.
-   *
-   * Versi lama memulangkan `itemIndex` + `fetchedPages` + `pagedData` dan
-   * menitipkan isi window ke Redis (`<tabel>-page-<n>`) untuk diambil lagi oleh
-   * grid lewat `/redis/get/...`. Artinya satu simpan = hitung posisi + tarik
-   * ulang sampai 5 halaman data + satu tulis Redis + satu baca Redis dari
-   * browser, dan window yang dipakai grid ditentukan backend. Window itu urusan
-   * grid; backend cukup memberi tahu barisnya ada di urutan ke berapa.
-   *
-   * Kegagalan di sini TIDAK boleh menggagalkan simpan/approval yang sudah
-   * berhasil — ini cuma soal posisi kursor, jadi jatuhkan ke baris pertama.
+   * Posisi baris hasil simpan plus isi window grid-nya (pola alatbayar/hutang):
+   * `itemIndex` = index di dalam gabungan `pagedData`, bukan index absolut.
+   * Kegagalan di sini TIDAK boleh menggagalkan simpan yang sudah berhasil.
    */
   async resolveGridPosition(
     trx: any,
     id: string,
     data: any,
-  ): Promise<{ pageNumber: number; dataIndex: number }> {
+  ): Promise<{
+    itemIndex: number;
+    pageNumber: number;
+    fetchedPages: number[];
+    pagedData: Record<number, any[]>;
+  }> {
     const limit = Number(data?.limit) > 0 ? Number(data.limit) : 50;
     try {
       const sortBy = data?.sortBy || 'nobukti';
       const sortDirection =
         String(data?.sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
       const search = data?.search ?? '';
-      const filters = data?.filters ?? {};
+      // GET juga membuang jenisOrderan: isinya id parameter, sedangkan view
+      // membandingkannya dengan id tabel jenisorder, jadi hasilnya selalu 0.
+      const filters = { ...data?.filters };
+      delete filters.jenisOrderan;
 
       await this.setSessionContext(trx, filters);
 
@@ -753,13 +769,46 @@ export class BookingOrderanMuatanService {
         sortDirection,
       );
 
+      const totalItems = await this.countExportRows({ search, filters }, trx);
+      const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+      const pageNumber = Math.ceil(posisi / limit);
+      const fetchedPages = getFetchedPages(pageNumber, totalPages);
+
+      const { data: allFetchedData } = await this.findAll(
+        {
+          search,
+          filters,
+          pagination: {
+            page: fetchedPages[0],
+            limit: fetchedPages.length * limit,
+            customOffset: (fetchedPages[0] - 1) * limit,
+          },
+          sort: { sortBy, sortDirection },
+          isLookUp: false,
+        },
+        trx,
+      );
+
+      const pagedData: Record<number, any[]> = {};
+      fetchedPages.forEach((page, i) => {
+        pagedData[page] = allFetchedData.slice(i * limit, (i + 1) * limit);
+      });
+      const itemIndex = calculateItemIndex(posisi, fetchedPages, limit);
+
+      await this.redisService.set(
+        `${this.tableName}-page-${pageNumber}`,
+        JSON.stringify(allFetchedData),
+      );
+
       return {
-        pageNumber: Math.ceil(posisi / limit),
-        dataIndex: posisi - 1,
+        itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
+        pageNumber,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
       console.error('Gagal menghitung posisi grid:', error);
-      return { pageNumber: 1, dataIndex: 0 };
+      return { itemIndex: 0, pageNumber: 1, fetchedPages: [1], pagedData: {} };
     }
   }
 
@@ -1243,6 +1292,11 @@ export class BookingOrderanMuatanService {
       this.kolomHurufBesar.forEach((field) => {
         if (typeof bookingOrderanData[field] === 'string') {
           bookingOrderanData[field] = bookingOrderanData[field].toUpperCase();
+        }
+      });
+      this.kolomRelasiOpsional.forEach((field) => {
+        if (field in bookingOrderanData) {
+          bookingOrderanData[field] = emptyToNull(bookingOrderanData[field]);
         }
       });
 

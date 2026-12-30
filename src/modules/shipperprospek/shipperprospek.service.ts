@@ -21,6 +21,10 @@ import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import { LocksService } from '../locks/locks.service';
 import { Knex } from 'knex';
 
+// Angka opsional yang dikosongkan disimpan NULL, bukan 0.
+const numberOrNull = (value: any) =>
+  String(value ?? '').trim() === '' ? null : toNumber(value);
+
 @Injectable()
 export class ShipperprospekService {
   private readonly logger = new Logger(ShipperprospekService.name);
@@ -208,8 +212,8 @@ export class ShipperprospekService {
       id: uuid ? uuid : dto.id, // id (uuidV7)
       marketing_id: dto.marketing_id || null,
       parentshipper_id: dto.parentshipper_id || null,
-      creditterm: toNumber(dto.creditterm),
-      nominalplafon: toNumber(dto.nominalplafon),
+      creditterm: numberOrNull(dto.creditterm),
+      nominalplafon: numberOrNull(dto.nominalplafon),
       tgltransfer: formatDateToSQL(dto.tgltransfer),
       statusaktif: dto.statusaktif,
       info: dto.info ?? null,
@@ -684,7 +688,7 @@ export class ShipperprospekService {
       'KODE PROSPEK',
       'NAMA CALON PELANGGAN',
       'MARKETING',
-      'SHIPPER INDUK',
+      'PARENTSHIPPER',
       'NAMA SHIPPER',
       'NPWP',
       'NIK',

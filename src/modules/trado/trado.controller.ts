@@ -31,13 +31,16 @@ import * as fs from 'fs';
 import { KeyboardOnlyValidationPipe } from 'src/common/pipes/keyboardonly-validation.pipe';
 import { TradoService } from './trado.service';
 import { ReportJobService } from 'src/common/report/report-job.service';
+import { ExportJobService } from 'src/common/report/export-job.service';
 import { ReportTradoDto, ReportTradoSchema } from './dto/report-trado.dto';
+import { ExportTradoDto, ExportTradoSchema } from './dto/export-trado.dto';
 
 @Controller('trado')
 export class TradoController {
   constructor(
     private readonly TradoService: TradoService,
     private readonly reportJobService: ReportJobService,
+    private readonly exportJobService: ExportJobService,
   ) {}
 
   @UseGuards(AuthGuard)
@@ -183,6 +186,43 @@ export class TradoController {
           { username, judullaporan },
           dbMssql,
         ),
+    });
+  }
+
+  /**
+   * Export Excel di background. Hanya mendaftarkan job; pembacaan datanya di
+   * luar transaksi. Progres lewat socket /report, file di GET
+   * /report/download/:jobId.
+   */
+  @UseGuards(AuthGuard)
+  @Post('export')
+  async exportBackground(
+    @Body(new ZodValidationPipe(ExportTradoSchema))
+    body: ExportTradoDto,
+  ) {
+    const { search, filters, sortBy, sortDirection } = body;
+
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp =
+      `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}` +
+      `_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+
+    const queryParams = {
+      search,
+      filters: (filters ?? {}) as Record<string, string | number>,
+      sort: {
+        sortBy: sortBy || 'nama',
+        sortDirection: (sortDirection || 'asc') as 'asc' | 'desc',
+      },
+    };
+
+    return this.exportJobService.start({
+      filename: `laporan_trado_${stamp}.xlsx`,
+      countRows: () => this.TradoService.countExportRows(queryParams, dbMssql),
+      streamRows: () =>
+        this.TradoService.buildExportQuery(queryParams, dbMssql).stream(),
+      sheet: this.TradoService.exportSheet,
     });
   }
 

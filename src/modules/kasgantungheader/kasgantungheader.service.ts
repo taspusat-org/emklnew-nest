@@ -1058,7 +1058,8 @@ export class KasgantungheaderService {
               'pgh.id',
               'pgd.pengembaliankasgantung_id',
             )
-            .whereBetween('kg.tglbukti', [tglDariFormatted, tglSampaiFormatted])
+            // Tanpa filter periode: rincian milik bukti ini harus selalu
+            // tampil, juga saat kas gantungnya dari bulan lain.
             .where('pgd.pengembaliankasgantung_id', id)
             .groupBy(
               'pgd.pengembaliankasgantung_id',
@@ -1088,6 +1089,7 @@ export class KasgantungheaderService {
                 SELECT kasgantung_nobukti
                 FROM pengembaliankasgantungdetail
                 WHERE pengembaliankasgantung_id = ?
+                  AND kasgantung_nobukti IS NOT NULL
               )`,
               [id],
             )
@@ -1116,10 +1118,9 @@ export class KasgantungheaderService {
           'bayar as nominal',
           'penerimaandetail_id',
         )
+        // Sisa 0 tidak disaring di sini: kas gantung yang dilunasi bukti ini
+        // harus tetap tampil, kalau tidak Edit menghapus rinciannya.
         .from('pengembalian_gabungan')
-        .where((qb: any) => {
-          qb.whereRaw('sisa <> 0').orWhereRaw('sisa IS NULL');
-        })
         .orderBy('nobukti', 'asc');
     } catch (error) {
       console.error('Error fetching data:', error);
