@@ -1160,12 +1160,7 @@ export class PengeluaranemklheaderService implements OnModuleInit {
     let temp = '';
     try {
       // Sumber data
-      tempPribadi = await this.createTempPengembalianPinjaman(
-        id,
-        dari,
-        sampai,
-        trx,
-      );
+      tempPribadi = await this.createTempPengembalianPinjaman(id, trx);
       tempAll = await this.createTempPengembalian(id, dari, sampai, trx);
 
       // Temp final
@@ -1236,7 +1231,8 @@ export class PengeluaranemklheaderService implements OnModuleInit {
 
       await trx(temp).insert(pinjaman);
 
-      // Hasil akhir
+      // Hasil akhir. Sisa 0 tidak disaring di sini: pinjaman yang dilunasi bukti
+      // ini harus tetap tampil, kalau tidak Edit menghapus rinciannya.
       const data = await trx
         .select(
           trx.raw(`row_number() OVER (ORDER BY ??) as id`, [`${temp}.nobukti`]),
@@ -1250,10 +1246,7 @@ export class PengeluaranemklheaderService implements OnModuleInit {
           `${temp}.sudah_dibayar`,
           `${temp}.jumlahpinjaman`,
         )
-        .from(`${temp}`)
-        .where(function () {
-          this.whereRaw(`${temp}.sisa != 0`).orWhereRaw(`${temp}.sisa is null`);
-        });
+        .from(`${temp}`);
 
       return data;
     } catch (error) {
@@ -1294,7 +1287,7 @@ export class PengeluaranemklheaderService implements OnModuleInit {
           .from('pengeluaranemkldetail as kd')
           .leftJoin('pengeluaranemklheader as kg', 'kg.nobukti', 'kd.nobukti')
           .whereRaw(
-            'kg.nobukti not in (select pengeluaranemkl_nobukti from penerimaanemkldetail where penerimaanemklheader_id=?)',
+            'kg.nobukti not in (select pengeluaranemkl_nobukti from penerimaanemkldetail where penerimaanemklheader_id=? and pengeluaranemkl_nobukti is not null)',
             [id],
           )
           .where('kg.pengeluaranemkl_id', PINJAMAN_EMKL_ID)
@@ -1307,15 +1300,10 @@ export class PengeluaranemklheaderService implements OnModuleInit {
       throw new Error('Failed to create tempPengembalianKasGantung');
     }
   }
-  async createTempPengembalianPinjaman(
-    id: any,
-    dari: any,
-    sampai: any,
-    trx: any,
-  ) {
+  // Tanpa filter periode: rincian milik bukti ini harus selalu tampil, juga
+  // saat pinjamannya dari bulan lain.
+  async createTempPengembalianPinjaman(id: any, trx: any) {
     try {
-      const tglDariFormatted = formatDateToSQL(dari);
-      const tglSampaiFormatted = formatDateToSQL(sampai);
       const temp = 'temp_' + Math.random().toString(36).substring(2, 8);
 
       // Create temp table for 'pengembalian2'
@@ -1360,7 +1348,6 @@ export class PengeluaranemklheaderService implements OnModuleInit {
             'pgd.penerimaanemklheader_id',
           )
           .where('kg.pengeluaranemkl_id', PINJAMAN_EMKL_ID)
-          .whereBetween('kg.tglbukti', [tglDariFormatted, tglSampaiFormatted])
           .where('pgd.penerimaanemklheader_id', id)
           .groupBy(
             'pgd.penerimaanemklheader_id',

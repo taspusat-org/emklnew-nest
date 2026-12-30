@@ -14,6 +14,8 @@ import { RedisService } from 'src/common/redis/redis.service';
 import {
   withUuidV7,
   formatDateToSQL,
+  calculateItemIndex,
+  getFetchedPages,
   UtilsService,
   escapeLike,
 } from 'src/utils/utils.service';
@@ -65,6 +67,15 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       let subgrp = '';
       let postingdari = '';
       const memoExpr = '(CASE WHEN memo IS JSON THEN memo::jsonb END)'; // Convert TEXT/NTEXT -> text
+      // Format nomor bukti melekat pada jenis PENERIMAAN EMKL, jadi cukup
+      // penerimaanemkl_id kalau pemanggil tidak mengirim format.
+      if (!data.format && data.penerimaanemkl_id) {
+        const jenisPenerimaan = await trx('penerimaanemkl')
+          .select('format')
+          .where('id', data.penerimaanemkl_id)
+          .first();
+        data.format = jenisPenerimaan?.format;
+      }
       const insertData = {
         nobukti: data.nobukti,
         tglbukti: formatDateToSQL(data.tglbukti),
@@ -221,11 +232,8 @@ export class PenerimaanemklheaderService implements OnModuleInit {
 
       const newItem = insertedItems[0];
 
-      const { pageNumber, dataIndex } = await this.resolveGridPosition(
-        trx,
-        newItem.id,
-        data,
-      );
+      const { itemIndex, pageNumber, fetchedPages, pagedData } =
+        await this.resolveGridPosition(trx, newItem.id, data);
 
       await this.logTrailService.create(
         {
@@ -242,8 +250,10 @@ export class PenerimaanemklheaderService implements OnModuleInit {
 
       return {
         newItem,
+        itemIndex,
         pageNumber,
-        dataIndex,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
       if (error instanceof HttpException) {
@@ -317,6 +327,7 @@ export class PenerimaanemklheaderService implements OnModuleInit {
       'u.hutang_nobukti',
       'u.statusformat',
       'pe.nama as statusformat_nama',
+      'u.penerimaanemkl_id',
       'u.info',
       'u.modifiedby',
       trx.raw("TO_CHAR(u.created_at, 'DD-MM-YYYY HH24:MI:SS') as created_at"),
@@ -475,38 +486,80 @@ export class PenerimaanemklheaderService implements OnModuleInit {
   }
 
   /**
-   * Halaman + index baris hasil simpan, untuk memposisikan ulang kursor grid.
-   *
-   * `dataIndex` adalah index ABSOLUT 0-based di seluruh daftar terfilter,
-   * BUKAN index di dalam halaman — kontrak yang sama dengan GridBlHeader.
+   * Posisi baris hasil simpan plus isi window grid-nya (pola alatbayar/hutang):
+   * `itemIndex` = index di dalam gabungan `pagedData`, bukan index absolut.
    * Kegagalan di sini TIDAK boleh menggagalkan simpan yang sudah berhasil.
    */
   private async resolveGridPosition(
     trx: any,
     id: string,
     data: any,
-  ): Promise<{ pageNumber: number; dataIndex: number }> {
+  ): Promise<{
+    itemIndex: number;
+    pageNumber: number;
+    fetchedPages: number[];
+    pagedData: Record<number, any[]>;
+  }> {
     const limit = Number(data?.limit) > 0 ? Number(data.limit) : 50;
     try {
+      const sortBy = data?.sortBy || 'nobukti';
+      const sortDirection =
+        String(data?.sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
+      const search = data?.search ?? '';
+      const filters = data?.filters ?? {};
+
       const posisi = await this.resolvePosition(
         trx,
         id,
-        data?.filters,
-        data?.search,
-        data?.sortBy,
-        data?.sortDirection,
+        filters,
+        search,
+        sortBy,
+        sortDirection,
+      );
+
+      const totalItems = await this.countExportRows({ search, filters }, trx);
+      const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+      const pageNumber = Math.ceil(posisi / limit);
+      const fetchedPages = getFetchedPages(pageNumber, totalPages);
+
+      const { data: allFetchedData } = await this.findAll(
+        {
+          search,
+          filters,
+          pagination: {
+            page: fetchedPages[0],
+            limit: fetchedPages.length * limit,
+            customOffset: (fetchedPages[0] - 1) * limit,
+          },
+          sort: { sortBy, sortDirection },
+          isLookUp: false,
+        },
+        trx,
+      );
+
+      const pagedData: Record<number, any[]> = {};
+      fetchedPages.forEach((page, i) => {
+        pagedData[page] = allFetchedData.slice(i * limit, (i + 1) * limit);
+      });
+      const itemIndex = calculateItemIndex(posisi, fetchedPages, limit);
+
+      await this.redisService.set(
+        `${this.tableName}-page-${pageNumber}`,
+        JSON.stringify(allFetchedData),
       );
 
       return {
-        pageNumber: Math.ceil(posisi / limit),
-        dataIndex: posisi - 1,
+        itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
+        pageNumber,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
       console.error(
         `Simpan penerimaan emkl header ${id} berhasil, tetapi posisi grid pasca-simpan gagal dihitung:`,
         error?.message,
       );
-      return { pageNumber: 1, dataIndex: 0 };
+      return { itemIndex: 0, pageNumber: 1, fetchedPages: [1], pagedData: {} };
     }
   }
 
@@ -894,17 +947,14 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           trx,
         );
       }
-      const { pageNumber, dataIndex } = await this.resolveGridPosition(
-        trx,
-        id,
-        {
+      const { itemIndex, pageNumber, fetchedPages, pagedData } =
+        await this.resolveGridPosition(trx, id, {
           search,
           filters,
           sortBy,
           sortDirection,
           limit,
-        },
-      );
+        });
 
       await this.logTrailService.create(
         {
@@ -924,8 +974,10 @@ export class PenerimaanemklheaderService implements OnModuleInit {
           id,
           ...data,
         },
+        itemIndex,
         pageNumber,
-        dataIndex,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
       if (error instanceof HttpException) {

@@ -10,13 +10,14 @@ import { LogtrailService } from 'src/common/logtrail/logtrail.service';
 import {
   withUuidV7,
   formatDateToSQL,
+  calculateItemIndex,
+  getFetchedPages,
   UtilsService,
   escapeLike,
 } from 'src/utils/utils.service';
 import { RunningNumberService } from '../running-number/running-number.service';
 import { BlDetailRincianService } from '../bl-detail-rincian/bl-detail-rincian.service';
 import {
-  Inject,
   Injectable,
   InternalServerErrorException,
   HttpException,
@@ -31,7 +32,7 @@ export class BlHeaderService {
   private readonly viewName: string = 'vblheader';
 
   constructor(
-    @Inject('REDIS_CLIENT') private readonly redisService: RedisService,
+    private readonly redisService: RedisService,
     private readonly utilsService: UtilsService,
     private readonly locksService: LocksService,
     private readonly globalService: GlobalService,
@@ -171,23 +172,17 @@ export class BlHeaderService {
         trx,
       );
 
-      // Dulu di sini findAll dipanggil dengan limit: 0 (= TANPA LIMIT) hanya
-      // untuk mencari index baris baru lewat findIndex, lalu hasil potongannya
-      // ditulis ke Redis. Artinya setiap simpan menarik SELURUH baris hasil
-      // filter ke memori Node — di tabel 1 juta baris itu satu query raksasa
-      // plus JSON.stringify ratusan ribu baris. Blob Redis-nya pun tidak pernah
-      // dibaca siapa pun: GridBlHeader hanya memakai pageNumber & dataIndex dari
-      // response ini. Nilai yang dipulangkan tetap sama persis.
-      const { pageNumber, dataIndex } = await this.resolveGridPosition(
-        trx,
-        newItem.id,
-        data,
-      );
+      // Posisi dihitung lewat COUNT; yang ditarik hanya window grid-nya, bukan
+      // seluruh hasil filter.
+      const { itemIndex, pageNumber, fetchedPages, pagedData } =
+        await this.resolveGridPosition(trx, newItem.id, data);
 
       return {
         newItem,
+        itemIndex,
         pageNumber,
-        dataIndex,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
       console.error(
@@ -383,44 +378,81 @@ export class BlHeaderService {
   }
 
   /**
-   * Halaman + index baris hasil simpan, untuk memposisikan ulang kursor grid.
-   *
-   * `dataIndex` di sini adalah index ABSOLUT 0-based di seluruh daftar
-   * terfilter — BUKAN index di dalam halaman. Itu memang kontrak yang dipakai
-   * GridBlHeader (lihat komentar di onSuccess-nya, yang menghitung
-   * `absoluteIndex - (logicalStartPage - 1) * limit`). Nilainya identik dengan
-   * findIndex versi lama; yang berubah hanya cara menghitungnya.
-   *
-   * Kegagalan di sini TIDAK boleh menggagalkan simpan yang sudah berhasil —
-   * ini cuma soal posisi kursor.
+   * Posisi baris hasil simpan plus isi window grid-nya (pola alatbayar/hutang):
+   * `itemIndex` = index di dalam gabungan `pagedData`, bukan index absolut.
+   * Kegagalan di sini TIDAK boleh menggagalkan simpan yang sudah berhasil.
    */
   private async resolveGridPosition(
     trx: any,
     id: string,
     data: any,
-  ): Promise<{ pageNumber: number; dataIndex: number }> {
+  ): Promise<{
+    itemIndex: number;
+    pageNumber: number;
+    fetchedPages: number[];
+    pagedData: Record<number, any[]>;
+  }> {
     const limit = Number(data?.limit) > 0 ? Number(data.limit) : 50;
     try {
-      await this.setSessionContext(trx, data?.filters);
+      const sortBy = data?.sortBy || 'nobukti';
+      const sortDirection =
+        String(data?.sortDirection).toLowerCase() === 'desc' ? 'desc' : 'asc';
+      const search = data?.search ?? '';
+      const filters = data?.filters ?? {};
+
+      await this.setSessionContext(trx, filters);
       const posisi = await this.resolvePosition(
         trx,
         id,
-        data?.filters,
-        data?.search,
-        data?.sortBy,
-        data?.sortDirection,
+        filters,
+        search,
+        sortBy,
+        sortDirection,
+      );
+
+      const totalItems = await this.countExportRows({ search, filters }, trx);
+      const totalPages = Math.max(1, Math.ceil(totalItems / limit));
+      const pageNumber = Math.ceil(posisi / limit);
+      const fetchedPages = getFetchedPages(pageNumber, totalPages);
+
+      const { data: allFetchedData } = await this.findAll(
+        {
+          search,
+          filters,
+          pagination: {
+            page: fetchedPages[0],
+            limit: fetchedPages.length * limit,
+            customOffset: (fetchedPages[0] - 1) * limit,
+          },
+          sort: { sortBy, sortDirection },
+          isLookUp: false,
+        },
+        trx,
+      );
+
+      const pagedData: Record<number, any[]> = {};
+      fetchedPages.forEach((page, i) => {
+        pagedData[page] = allFetchedData.slice(i * limit, (i + 1) * limit);
+      });
+      const itemIndex = calculateItemIndex(posisi, fetchedPages, limit);
+
+      await this.redisService.set(
+        `${this.tableName}-page-${pageNumber}`,
+        JSON.stringify(allFetchedData),
       );
 
       return {
-        pageNumber: Math.ceil(posisi / limit),
-        dataIndex: posisi - 1,
+        itemIndex: itemIndex.zeroBasedIndex < 0 ? 0 : itemIndex.zeroBasedIndex,
+        pageNumber,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
       console.error(
         `Simpan bl header ${id} berhasil, tetapi posisi grid pasca-simpan gagal dihitung:`,
         error?.message,
       );
-      return { pageNumber: 1, dataIndex: 0 };
+      return { itemIndex: 0, pageNumber: 1, fetchedPages: [1], pagedData: {} };
     }
   }
 
@@ -774,16 +806,15 @@ export class BlHeaderService {
 
       // Lihat catatan yang sama di create(): posisi dihitung lewat COUNT,
       // bukan dengan menarik seluruh hasil filter ke memori.
-      const { pageNumber, dataIndex } = await this.resolveGridPosition(
-        trx,
-        updatedData.id,
-        data,
-      );
+      const { itemIndex, pageNumber, fetchedPages, pagedData } =
+        await this.resolveGridPosition(trx, updatedData.id, data);
 
       return {
         updatedData,
+        itemIndex,
         pageNumber,
-        dataIndex,
+        fetchedPages,
+        pagedData,
       };
     } catch (error) {
       console.error(
