@@ -38,6 +38,9 @@ export class PenerimaanemkldetailService {
 
     const existingRows: any[] = []; // baris dgn id nyata (bukan '0'/kosong)
     const newRows: any[] = [];
+    const idTerpakai = new Set<string>(
+      details.map((row: any) => String(row.id ?? '0')),
+    );
 
     for (const data of details) {
       data.nominal = this.toNumeric(data.nominal);
@@ -46,6 +49,21 @@ export class PenerimaanemkldetailService {
       let existingData: any = null;
       if (data.id && String(data.id) !== '0') {
         existingData = await trx(this.tableName).where('id', data.id).first();
+      }
+
+      // Form edit mengirim nomor urut daftar pinjaman, bukan id detail. Baris
+      // dikenali lewat nomor pinjamannya (pola pengembaliankasgantungdetail).
+      const nomorPinjaman = this.toNullableRef(data.pengeluaranemkl_nobukti);
+      if (!existingData && nomorPinjaman) {
+        existingData = await trx(this.tableName)
+          .where('penerimaanemklheader_id', id)
+          .where('pengeluaranemkl_nobukti', nomorPinjaman)
+          .whereNotIn('id', [...idTerpakai])
+          .first();
+        if (existingData) {
+          data.id = existingData.id;
+          idTerpakai.add(String(existingData.id));
+        }
       }
 
       if (existingData) {
